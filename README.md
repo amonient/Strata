@@ -1,10 +1,13 @@
 <p align="center"><img src="./STRATA_Png.png" width="100" alt="Strata logo" /></p>
 
-# Strata
+<h1 align="center">Strata</h1>
 
-A lightweight local web app for generating low-poly stylized mountain heightmaps for Unity terrains.
+<p align="center">
+  <strong>A lightweight local web app for generating low-poly stylized mountain heightmaps for Unity terrains.</strong>
+</p>
 
-Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a full generator UI, a deterministic ridged-multifractal heightmap engine, Unity RAW export, a fast live canvas preview, and Web Worker generation so large grids stay responsive.
+<p align="center"> Built with Vite, React, TypeScript, and Tailwind CSS. </p>
+<p align="center"> The app includes a full generator UI, a deterministic ridged-multifractal heightmap engine, Unity RAW export, a fast live canvas preview, and Web Worker generation so large grids stay responsive. </p>
 
 ## Installation
 
