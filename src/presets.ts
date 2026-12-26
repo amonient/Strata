@@ -1,0 +1,301 @@
+import type { ByteOrder, Seed, StandardResolution, TerrainParams } from './types/terrain.ts'
+
+/** Shaping controls exposed in the UI. Serialization and inversion stay fixed. */
+export interface ShapingParams {
+  scale: number
+  octaves: number
+  lacunarity: number
+  gain: number
+  ridgeSharpness: number
+  warpStrength: number
+  warpScale: number
+  valleyFloor: number
+  terraceEnabled: boolean
+  terraceSteps: number
+  terraceStrength: number
+  islandMode: boolean
+  islandBorderHeight: number
+  islandRadius: number
+  islandFalloff: number
+  islandNoiseWarp: number
+  coastDetail: number
+  coastJaggedness: number
+  coastalShelfWidth: number
+  breakOffStrength: number
+  breakOffScale: number
+  cliffSteepness: number
+}
+
+/** Default Island Mode values; presets start with island mode off. */
+export const DEFAULT_ISLAND: Readonly<
+  Pick<
+    ShapingParams,
+    | 'islandMode'
+    | 'islandBorderHeight'
+    | 'islandRadius'
+    | 'islandFalloff'
+    | 'islandNoiseWarp'
+  >
+> = {
+  islandMode: false,
+  islandBorderHeight: 0,
+  islandRadius: 0.75,
+  islandFalloff: 2,
+  islandNoiseWarp: 0.15,
+}
+
+/** Default coastline shaping values (active only when island mode is on). */
+export const DEFAULT_COAST: Readonly<
+  Pick<ShapingParams, 'coastDetail' | 'coastJaggedness' | 'coastalShelfWidth'>
+> = {
+  coastDetail: 0.55,
+  coastJaggedness: 0.45,
+  coastalShelfWidth: 0.12,
+}
+
+/** Default mountain fracturing and cliff shaping values. */
+export const DEFAULT_FRACTURE: Readonly<
+  Pick<ShapingParams, 'breakOffStrength' | 'breakOffScale' | 'cliffSteepness'>
+> = {
+  breakOffStrength: 0.35,
+  breakOffScale: 3.5,
+  cliffSteepness: 0.4,
+}
+
+export interface TerrainPreset {
+  id: string
+  name: string
+  description: string
+  shaping: Readonly<ShapingParams>
+}
+
+export interface ExportSettings {
+  byteOrder: ByteOrder
+  flipY: boolean
+}
+
+export const DEFAULT_RESOLUTION: StandardResolution = 1025
+export const DEFAULT_SEED_INPUT = '1234'
+export const DEFAULT_EXPORT_SETTINGS: Readonly<ExportSettings> = {
+  byteOrder: 'little',
+  flipY: true,
+}
+
+export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
+  {
+    id: 'sharp-alpine',
+    name: 'Sharp Alpine Ridges',
+    description: 'Crisp crests, tight ridgelines, light warping.',
+    shaping: {
+      ...DEFAULT_ISLAND,
+      ...DEFAULT_COAST,
+      ...DEFAULT_FRACTURE,
+      scale: 4.2,
+      octaves: 5,
+      lacunarity: 2,
+      gain: 0.5,
+      ridgeSharpness: 0.72,
+      warpStrength: 0.22,
+      warpScale: 2.2,
+      valleyFloor: 0.06,
+      terraceEnabled: false,
+      terraceSteps: 8,
+      terraceStrength: 0.75,
+    },
+  },
+  {
+    id: 'broad-rolling',
+    name: 'Broad Rolling Peaks',
+    description: 'Wide summits, gentle saddles, deeper valleys.',
+    shaping: {
+      ...DEFAULT_ISLAND,
+      ...DEFAULT_COAST,
+      ...DEFAULT_FRACTURE,
+      scale: 2.2,
+      octaves: 4,
+      lacunarity: 2,
+      gain: 0.5,
+      ridgeSharpness: 0.22,
+      warpStrength: 0.38,
+      warpScale: 1.4,
+      valleyFloor: 0.16,
+      terraceEnabled: false,
+      terraceSteps: 8,
+      terraceStrength: 0.75,
+    },
+  },
+  {
+    id: 'stepped-highland',
+    name: 'Stepped Highland',
+    description: 'Terraced plateaus with carved valleys.',
+    shaping: {
+      ...DEFAULT_ISLAND,
+      ...DEFAULT_COAST,
+      ...DEFAULT_FRACTURE,
+      scale: 2.8,
+      octaves: 5,
+      lacunarity: 2,
+      gain: 0.5,
+      ridgeSharpness: 0.45,
+      warpStrength: 0.2,
+      warpScale: 1.8,
+      valleyFloor: 0.1,
+      terraceEnabled: true,
+      terraceSteps: 8,
+      terraceStrength: 0.85,
+    },
+  },
+  {
+    id: 'central-island-peak',
+    name: 'Central Island Peak',
+    description: 'A single mountain mass ringed by flat lowland.',
+    shaping: {
+      ...DEFAULT_ISLAND,
+      ...DEFAULT_COAST,
+      ...DEFAULT_FRACTURE,
+      scale: 3.2,
+      octaves: 5,
+      lacunarity: 2,
+      gain: 0.5,
+      ridgeSharpness: 0.55,
+      warpStrength: 0.24,
+      warpScale: 2,
+      valleyFloor: 0.08,
+      terraceEnabled: false,
+      terraceSteps: 8,
+      terraceStrength: 0.75,
+      islandMode: true,
+      islandBorderHeight: 0.05,
+      islandRadius: 0.8,
+      islandFalloff: 2.2,
+      islandNoiseWarp: 0.18,
+    },
+  },
+  {
+    id: 'fractured-island-crags',
+    name: 'Fractured Island & Crags',
+    description: 'Jagged coastline, set-back cliffs, and broken crag ridges.',
+    shaping: {
+      ...DEFAULT_ISLAND,
+      ...DEFAULT_COAST,
+      ...DEFAULT_FRACTURE,
+      scale: 3.6,
+      octaves: 5,
+      lacunarity: 2,
+      gain: 0.5,
+      ridgeSharpness: 0.68,
+      warpStrength: 0.3,
+      warpScale: 2.1,
+      valleyFloor: 0.05,
+      terraceEnabled: false,
+      terraceSteps: 8,
+      terraceStrength: 0.75,
+      islandMode: true,
+      islandBorderHeight: 0.04,
+      islandRadius: 0.82,
+      islandFalloff: 2.4,
+      islandNoiseWarp: 0.2,
+      coastDetail: 0.85,
+      coastJaggedness: 0.8,
+      coastalShelfWidth: 0.1,
+      breakOffStrength: 0.8,
+      breakOffScale: 5.5,
+      cliffSteepness: 0.75,
+    },
+  },
+]
+
+/** Initial shaping state matches the first starter preset. */
+export const DEFAULT_SHAPING: Readonly<ShapingParams> = TERRAIN_PRESETS[0].shaping
+
+/**
+ * Parse the seed text field into a deterministic engine seed.
+ *
+ * Safe integer strings map directly to uint32 seeds (matching numeric seeds);
+ * anything else (including empty input) is hashed as text by the generator.
+ */
+export function parseSeedInput(raw: string): Seed {
+  const trimmed = raw.trim()
+
+  if (trimmed === '') {
+    return 0
+  }
+
+  if (/^[+-]?\d+$/.test(trimmed)) {
+    const numeric = Number(trimmed)
+    if (Number.isSafeInteger(numeric)) {
+      return numeric
+    }
+  }
+
+  return trimmed
+}
+
+/** Build worker/generator parameters from UI state. Export flags never affect generation. */
+export function buildTerrainParams(
+  shaping: ShapingParams,
+  resolution: number,
+  seed: Seed,
+  exportSettings: ExportSettings = DEFAULT_EXPORT_SETTINGS,
+): TerrainParams {
+  return {
+    resolution,
+    seed,
+    scale: shaping.scale,
+    octaves: shaping.octaves,
+    lacunarity: shaping.lacunarity,
+    gain: shaping.gain,
+    ridgeSharpness: shaping.ridgeSharpness,
+    warpStrength: shaping.warpStrength,
+    warpScale: shaping.warpScale,
+    valleyFloor: shaping.valleyFloor,
+    terraceSteps: shaping.terraceEnabled ? shaping.terraceSteps : 0,
+    terraceStrength: shaping.terraceEnabled ? shaping.terraceStrength : 0,
+    invert: false,
+    breakOffStrength: shaping.breakOffStrength,
+    breakOffScale: shaping.breakOffScale,
+    cliffSteepness: shaping.cliffSteepness,
+    islandMode: shaping.islandMode,
+    islandBorderHeight: shaping.islandBorderHeight,
+    islandRadius: shaping.islandRadius,
+    islandFalloff: shaping.islandFalloff,
+    islandNoiseWarp: shaping.islandNoiseWarp,
+    coastDetail: shaping.coastDetail,
+    coastJaggedness: shaping.coastJaggedness,
+    coastalShelfWidth: shaping.coastalShelfWidth,
+    byteOrder: exportSettings.byteOrder,
+    flipY: exportSettings.flipY,
+  }
+}
+
+function sameShaping(a: ShapingParams, b: ShapingParams): boolean {
+  return (
+    a.scale === b.scale &&
+    a.octaves === b.octaves &&
+    a.lacunarity === b.lacunarity &&
+    a.gain === b.gain &&
+    a.ridgeSharpness === b.ridgeSharpness &&
+    a.warpStrength === b.warpStrength &&
+    a.warpScale === b.warpScale &&
+    a.valleyFloor === b.valleyFloor &&
+    a.terraceEnabled === b.terraceEnabled &&
+    a.terraceSteps === b.terraceSteps &&
+    a.terraceStrength === b.terraceStrength &&
+    a.islandMode === b.islandMode &&
+    a.islandBorderHeight === b.islandBorderHeight &&
+    a.islandRadius === b.islandRadius &&
+    a.islandFalloff === b.islandFalloff &&
+    a.islandNoiseWarp === b.islandNoiseWarp &&
+    a.coastDetail === b.coastDetail &&
+    a.coastJaggedness === b.coastJaggedness &&
+    a.coastalShelfWidth === b.coastalShelfWidth &&
+    a.breakOffStrength === b.breakOffStrength &&
+    a.breakOffScale === b.breakOffScale &&
+    a.cliffSteepness === b.cliffSteepness
+  )
+}
+
+/** Return the matching starter preset id for the current slider values, if any. */
+export function findMatchingPresetId(shaping: ShapingParams): string | null {
+  return TERRAIN_PRESETS.find((preset) => sameShaping(preset.shaping, shaping))?.id ?? null
+}
