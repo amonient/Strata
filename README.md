@@ -6,24 +6,71 @@ A lightweight local web app for generating low-poly stylized mountain heightmaps
 
 Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a full generator UI, a deterministic ridged-multifractal heightmap engine, Unity RAW export, a fast live canvas preview, and Web Worker generation so large grids stay responsive.
 
-## Getting started
+## Installation
 
-Requires Node.js `^20.19.0` or `>=22.12.0`.
+### Prerequisites
+
+- Install [Git](https://git-scm.com/downloads) to clone the repository.
+- Install [Node.js](https://nodejs.org/) with npm. Use Node.js 22.12.0 or newer, or Node.js 20.19.x. The project uses Vite 8.
+- Use a modern browser with Web Worker support, such as Chrome, Edge, Firefox, or Safari.
+
+Strata runs locally in your browser. No backend, database, API keys, or Unity installation is required. Unity is only needed to import exported terrain files.
+
+### Set up on a fresh machine
+
+1. Open PowerShell on Windows or Terminal on macOS or Linux. Verify the tools are available:
+
+   ```sh
+   git --version
+   node --version
+   npm --version
+   ```
+
+   If a command is missing after installation, close and reopen the terminal.
+
+2. Clone the repository and enter the project folder:
+
+   ```sh
+   git clone https://github.com/amonient/Strata.git
+   cd Strata
+   ```
+
+3. Install the locked dependencies:
+
+   ```sh
+   npm ci
+   ```
+
+4. Start the development server:
+
+   ```sh
+   npm run dev
+   ```
+
+5. Open the local URL printed in the terminal, usually http://localhost:5173. Keep the terminal running while using Strata. Press Ctrl+C to stop the server.
+
+If port 5173 is already in use, Vite may print a different URL. Use the one shown in the terminal.
+
+### Verify or build
+
+From the project folder, run any of the following:
 
 ```sh
-npm install
-npm run dev
-```
-
-Other scripts:
-
-```sh
+npm test           # engine, export, preview, and preset tests
 npm run typecheck  # TypeScript check
-npm test           # engine, export, preview, and preset unit tests
-npm run build      # typecheck + production build to dist/
-npm run preview    # preview the production build
+npm run build      # typecheck and create the production build in dist/
+npm run preview    # serve the production build after building
 ```
 
+Open the URL printed by the preview command to view the production build.
+
+### Troubleshooting
+
+- **Node version errors** — Check `node --version` and install a supported version, then reopen the terminal.
+- **Missing package or Vite command** — Run `npm ci` from the folder containing `package.json`.
+- **PowerShell cannot run npm.ps1** — On Windows, use `npm.cmd ci` and `npm.cmd run dev` instead.
+- **Page does not open** — Confirm the server is still running and open the exact local URL printed in the terminal.
+- **Large terrain takes time** — Start with a smaller resolution while adjusting settings. Generation runs in a Web Worker.
 ## Using the app
 
 1. Pick a starter preset — **Sharp Alpine Ridges**, **Broad Rolling Peaks**, **Stepped Highland**, **Central Island Peak**, or **Fractured Island & Crags** — then choose a Unity standard resolution (`33`, `65`, `129`, `257`, `513`, `1025`, `2049`, or `4097`) and enter a seed (numbers or text) or press **Randomize Seed**. Presets change sculpting parameters only, keeping your seed and resolution.
