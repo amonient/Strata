@@ -1,8 +1,17 @@
-# Strata
+<p align="center">
+  <img src="/STRATA_Png.png" width="100" alt="Strata logo" />
+</p>
 
-A lightweight local web app for generating low-poly stylized mountain heightmaps for Unity terrains.
+<h1 align="center">Strata</h1>
 
-Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a full generator UI, a deterministic ridged-multifractal heightmap engine, Unity RAW export, a fast live canvas preview, and Web Worker generation so large grids stay responsive.
+<p align="center">
+  <strong>A lightweight local web app for generating low-poly stylized mountain heightmaps for Unity terrains.</strong>
+</p>
+
+<p align="center">
+  <strong>Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a full generator UI, a deterministic ridged-multifractal heightmap engine, Unity RAW export, a fast live canvas preview, and Web Worker generation so large grids stay responsive.</strong>
+</p>
+
 
 ## Getting started
 
@@ -23,6 +32,11 @@ npm run preview    # preview the production build
 ```
 
 ## Using the app
+Ensure server is running by running the following in powershell or the terminal:
+
+```sh
+npm run dev
+```
 
 1. Pick a starter preset — **Sharp Alpine Ridges**, **Broad Rolling Peaks**, **Stepped Highland**, or **Central Island Peak** — then choose a resolution (`1025`, `2017`, or `4033`) and enter a seed (numbers or text) or press **Randomize Seed**. Presets change sculpting parameters only, keeping your seed and resolution.
 2. Dial in the terrain with **Mountain Scale**, **Ridge Sharpness**, **Octaves**, **Valley Floor**, **Domain Warp Strength**, **Warp Scale**, optional **Terracing** (Steps and Strength), and optional **Island Mode** (Border Height, Island Radius, Falloff Curve, Shoreline Warp). Island Mode surrounds the mountain with flat border land at the chosen base height and ramps height smoothly toward the center, with every outer edge settling exactly on the border height for seamless neighbours. Generation runs in a Web Worker after a short debounce; switch the preview between **Hillshade** and **Heightmap** at any time.
