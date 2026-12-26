@@ -32,7 +32,7 @@ npm run preview    # preview the production build
 ```
 
 ## Using the app
-Ensure server is running by running the following in powershell or the terminal:
+Ensure server is running by running the following in powershell or the terminal inside the project folder:
 
 ```sh
 npm run dev
