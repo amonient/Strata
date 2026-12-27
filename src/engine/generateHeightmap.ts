@@ -1,4 +1,5 @@
-import type { Heightmap, TerrainParams } from '../types/terrain.ts'
+import type { Heightmap, SkiSlopesData, TerrainParams } from '../types/terrain.ts'
+import { applySkiSlopes } from './generateSkiSlopes.ts'
 import {
   cellularNoise2D,
   createPermutation,
@@ -49,6 +50,25 @@ const FAULT_FREQUENCY_MULTIPLIER = 1.05
 /** Low-frequency warp that bends cellular fault lines so they look natural. */
 const CELL_WARP_FREQUENCY = 3.2
 const CELL_WARP_AMOUNT = 0.85
+/** 8-neighbour thermal erosion offsets and inverse-distance weights. */
+const TALUS_NEIGHBOR_COUNT = 8
+const TALUS_NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1] as const
+const TALUS_NEIGHBOR_DY = [0, -1, 0, -1, -1, 0, 1, 1] as const
+const TALUS_NEIGHBOR_WEIGHT = [
+  1,
+  1,
+  1,
+  Math.SQRT1_2,
+  Math.SQRT1_2,
+  Math.SQRT1_2,
+  1,
+  Math.SQRT1_2,
+] as const
+/**
+ * Normalized width of the outer border band softened by `edgeFlatten`, measured
+ * inward from each edge (`0.15` = outer 15% of the grid on every side).
+ */
+const EDGE_FLATTEN_BAND = 0.15
 
 interface ResolvedWarp {
   enabled: boolean
@@ -130,6 +150,16 @@ function validateParams(params: TerrainParams): void {
   assertRange('breakOffScale', params.breakOffScale, 0.5, 16)
   assertRange('cliffSteepness', params.cliffSteepness, 0, 1)
 
+  if (
+    !Number.isInteger(params.erosionIterations) ||
+    params.erosionIterations < 0 ||
+    params.erosionIterations > 40
+  ) {
+    throw new RangeError('erosionIterations must be an integer between 0 and 40.')
+  }
+  assertRange('erosionTalus', params.erosionTalus, 0.0005, 0.02)
+  assertRange('erosionStrength', params.erosionStrength, 0, 1)
+
   if (typeof params.islandMode !== 'boolean') {
     throw new RangeError('islandMode must be a boolean.')
   }
@@ -140,6 +170,44 @@ function validateParams(params: TerrainParams): void {
   assertRange('coastDetail', params.coastDetail, 0, 1)
   assertRange('coastJaggedness', params.coastJaggedness, 0, 1)
   assertRange('coastalShelfWidth', params.coastalShelfWidth, 0, 0.5)
+  assertRange('edgeFlatten', params.edgeFlatten, 0, 1)
+
+  if (typeof params.skiSlopesEnabled !== 'boolean') {
+    throw new RangeError('skiSlopesEnabled must be a boolean.')
+  }
+  if (
+    params.skiHubMode !== 'auto' &&
+    params.skiHubMode !== 'manual' &&
+    params.skiHubMode !== 'hybrid'
+  ) {
+    throw new RangeError('skiHubMode must be "auto", "manual", or "hybrid".')
+  }
+  assertRange('skiMountainScale', params.skiMountainScale, 0, 1)
+  assertRange('skiRunWidth', params.skiRunWidth, 0.005, 0.06)
+  assertRange('skiBaseSteepness', params.skiBaseSteepness, 0.1, 2.5)
+  assertRange('skiSteepnessVariation', params.skiSteepnessVariation, 0, 1)
+  assertRange('skiWinding', params.skiWinding, 0, 1)
+  assertRange('skiCarveDepth', params.skiCarveDepth, 0, 1)
+  if (typeof params.skiShowOverlay !== 'boolean') {
+    throw new RangeError('skiShowOverlay must be a boolean.')
+  }
+  if (!Array.isArray(params.skiManualHubs)) {
+    throw new RangeError('skiManualHubs must be an array.')
+  }
+  for (let i = 0; i < params.skiManualHubs.length; i++) {
+    const hub = params.skiManualHubs[i]
+    if (typeof hub !== 'object' || hub === null) {
+      throw new RangeError(`skiManualHubs[${i}] must be an object.`)
+    }
+    if (typeof hub.id !== 'string') {
+      throw new RangeError(`skiManualHubs[${i}].id must be a string.`)
+    }
+    if (hub.kind !== 'top' && hub.kind !== 'bottom') {
+      throw new RangeError(`skiManualHubs[${i}].kind must be "top" or "bottom".`)
+    }
+    assertRange(`skiManualHubs[${i}].x`, hub.x, 0, 1)
+    assertRange(`skiManualHubs[${i}].y`, hub.y, 0, 1)
+  }
 }
 
 /** Smoothstep over [0, 1], clamping outside. */
@@ -160,6 +228,151 @@ function signedPow(value: number, exponent: number): number {
   }
   const magnitude = Math.pow(Math.abs(value), exponent)
   return value < 0 ? -magnitude : magnitude
+}
+
+/**
+ * Thermal/talus erosion: relax steep slopes by moving material from each
+ * cell to lower 8-neighbours whose height difference exceeds `talus`.
+ *
+ * Each pass updates `data` in place, alternating forward and reverse row and
+ * column sweeps so the relaxation stays symmetric and deterministic. A
+ * cell moves at most `strength * 0.5 * maxExcess` of its steepest excess,
+ * split among lower neighbours by weighted excess. Because donors always
+ * remain above their receivers, heights stay inside the original [0, 1]
+ * envelope without renormalization, and the boundary ring acts as a fixed
+ * wall (receiving material but never eroding).
+ */
+function applyThermalErosion(
+  data: Float32Array,
+  resolution: number,
+  iterations: number,
+  talus: number,
+  strength: number,
+): void {
+  if (iterations <= 0 || strength <= 0 || resolution < 3) {
+    return
+  }
+
+  const neighborOffsets = new Int32Array(TALUS_NEIGHBOR_COUNT)
+  const neighborWeights = new Float64Array(TALUS_NEIGHBOR_COUNT)
+  for (let n = 0; n < TALUS_NEIGHBOR_COUNT; n++) {
+    neighborOffsets[n] = TALUS_NEIGHBOR_DY[n] * resolution + TALUS_NEIGHBOR_DX[n]
+    neighborWeights[n] = TALUS_NEIGHBOR_WEIGHT[n]
+  }
+
+  const shares = new Float64Array(TALUS_NEIGHBOR_COUNT)
+  const moveScale = strength * 0.5
+  const lastCell = resolution - 1
+
+  for (let iteration = 0; iteration < iterations; iteration++) {
+    const reverse = (iteration & 1) === 1
+    const first = reverse ? lastCell - 1 : 1
+    const limit = reverse ? 0 : lastCell
+    const step = reverse ? -1 : 1
+    let moved = false
+
+    for (let row = first; row !== limit; row += step) {
+      const rowOffset = row * resolution
+      for (let column = first; column !== limit; column += step) {
+        const index = rowOffset + column
+        const height = data[index]
+        let maxExcess = 0
+        let totalShare = 0
+
+        for (let n = 0; n < TALUS_NEIGHBOR_COUNT; n++) {
+          const excess = height - data[index + neighborOffsets[n]] - talus
+          if (excess > 0) {
+            const share = excess * neighborWeights[n]
+            shares[n] = share
+            totalShare += share
+            if (excess > maxExcess) {
+              maxExcess = excess
+            }
+          } else {
+            shares[n] = 0
+          }
+        }
+
+        if (maxExcess <= 0) {
+          continue
+        }
+
+        const move = maxExcess * moveScale
+        const shareScale = move / totalShare
+        data[index] = height - move
+
+        for (let n = 0; n < TALUS_NEIGHBOR_COUNT; n++) {
+          const share = shares[n]
+          if (share > 0) {
+            const neighborIndex = index + neighborOffsets[n]
+            data[neighborIndex] += share * shareScale
+          }
+        }
+        moved = true
+      }
+    }
+
+    if (!moved) {
+      break
+    }
+  }
+}
+
+/**
+ * Edge/seam flattening: blend the outer border band toward `targetHeight`.
+ *
+ * The edge distance is `min(u, 1 - u, v, 1 - v)` in normalized grid units and
+ * the band spans `EDGE_FLATTEN_BAND` inward from every side. The blend weight
+ * is `edgeFlatten * (1 - smoothstep(distance / band))`, so the outer border
+ * row/column is pinned exactly to `targetHeight` at `edgeFlatten = 1`, while
+ * samples at or beyond the band remain untouched. Values stay in [0, 1].
+ */
+function applyEdgeFlatten(
+  data: Float32Array,
+  resolution: number,
+  edgeFlatten: number,
+  targetHeight: number,
+): void {
+  if (edgeFlatten <= 0 || resolution < 2) {
+    return
+  }
+
+  const inverseEdge = 1 / (resolution - 1)
+  const inverseBand = 1 / EDGE_FLATTEN_BAND
+  const columnEdge = new Float64Array(resolution)
+  for (let column = 0; column < resolution; column++) {
+    const u = column * inverseEdge
+    columnEdge[column] = u < 1 - u ? u : 1 - u
+  }
+
+  for (let row = 0; row < resolution; row++) {
+    const v = row * inverseEdge
+    const edgeY = v < 1 - v ? v : 1 - v
+    const rowOffset = row * resolution
+
+    for (let column = 0; column < resolution; column++) {
+      const edgeX = columnEdge[column]
+      const edgeDistance = edgeX < edgeY ? edgeX : edgeY
+      const t = edgeDistance * inverseBand
+      if (t >= 1) {
+        continue
+      }
+
+      const weight = edgeFlatten * (1 - t * t * (3 - 2 * t))
+      if (weight <= 0) {
+        continue
+      }
+
+      const index = rowOffset + column
+      let height = data[index] + (targetHeight - data[index]) * weight
+      if (height < 0) {
+        height = 0
+      } else if (height > 1) {
+        height = 1
+      }
+      data[index] = height
+    }
+  }
 }
 
 function createWarp(random: () => number, params: TerrainParams): ResolvedWarp {
@@ -192,11 +405,21 @@ function createWarp(random: () => number, params: TerrainParams): ResolvedWarp {
  * 2. Normalize the raw field to [0, 1] using its actual min/max, steepen
  *    mid-slopes with `cliffSteepness`, blend in terracing (when enabled), lift
  *    by `valleyFloor`, then optionally invert (`height = 1 - height`).
- * 3. When `islandMode` is enabled, perturb radial distance with multi-octave
+ * 3. When `erosionIterations > 0` and `erosionStrength > 0`, relax steep
+ *    slopes with thermal/talus erosion over the interior cells: material
+ *    above `erosionTalus` slides from higher cells toward lower neighbours.
+ * 4. When `islandMode` is enabled, perturb radial distance with multi-octave
  *    smooth and folded ridged coastline noise, shape the falloff across
  *    `coastalShelfWidth`, and blend onto flat border land:
  *    `islandBorderHeight + height * mask`. Boundary rows and columns always
  *    equal `islandBorderHeight`.
+ * 5. When `skiSlopesEnabled` is true, resolve lift hubs and winding ski runs,
+ *    carve/graded corridors into the terrain, and attach the run polylines and
+ *    hubs as `skiSlopes` on the returned heightmap. Ski carving skips the
+ *    outer border ring, and island-mode flat border land is left untouched.
+ * 6. When `edgeFlatten > 0`, smoothly blend the outer border band toward
+ *    `islandBorderHeight` (island mode) or `valleyFloor` (otherwise), pinning
+ *    the outermost row/column to that target at `edgeFlatten = 1`.
  *
  * The returned buffer is row-major with row 0 at the top. `byteOrder` and
  * `flipY` are serialization-only options and are intentionally ignored here.
@@ -494,7 +717,16 @@ export function generateHeightmap(params: TerrainParams): Heightmap {
     data[i] = height
   }
 
-  // --- Pass 3: Island Mode coastline + shelf mask --------------------------
+  // --- Pass 3: thermal / talus erosion -------------------------------------
+  applyThermalErosion(
+    data,
+    resolution,
+    params.erosionIterations,
+    params.erosionTalus,
+    params.erosionStrength,
+  )
+
+  // --- Pass 4: Island Mode coastline + shelf mask --------------------------
   if (islandFalloffTable !== null && coastOffsets !== null) {
     const falloffTable = islandFalloffTable
     const falloffScale = ISLAND_FALLOFF_TABLE_SIZE
@@ -664,9 +896,25 @@ export function generateHeightmap(params: TerrainParams): Heightmap {
     }
   }
 
-  return {
+  // --- Pass 5: optional ski slopes -----------------------------------------
+  let skiSlopes: SkiSlopesData | undefined
+  if (params.skiSlopesEnabled) {
+    skiSlopes = applySkiSlopes(data, resolution, params)
+  }
+
+  // --- Pass 6: edge / seam flattening --------------------------------------
+  if (params.edgeFlatten > 0) {
+    const edgeTarget = params.islandMode ? islandBorderHeight : valleyFloor
+    applyEdgeFlatten(data, resolution, params.edgeFlatten, edgeTarget)
+  }
+
+  const result: Heightmap = {
     data,
     width: resolution,
     height: resolution,
   }
+  if (skiSlopes !== undefined) {
+    result.skiSlopes = skiSlopes
+  }
+  return result
 }

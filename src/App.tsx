@@ -1,28 +1,65 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ExportPanel } from './components/ExportPanel.tsx'
 import type { GenerationStatus } from './components/ExportPanel.tsx'
 import { OutputControls } from './components/OutputControls.tsx'
 import { PresetPicker } from './components/PresetPicker.tsx'
+import type { PresetFileNotice } from './components/PresetPicker.tsx'
 import { PreviewPanel } from './components/PreviewPanel.tsx'
+import type { PreviewKind } from './components/PreviewPanel.tsx'
 import { ShapingControls } from './components/ShapingControls.tsx'
+import { UnityImportReference } from './components/UnityImportReference.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
 import { generateHeightmapInWorker } from './engine/heightmapWorkerClient.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
+import { DEFAULT_TERRAIN_HEIGHT_SCALE } from './engine/renderPreview3d.ts'
+import { downloadPresetJson, parsePresetJson } from './presetFile.ts'
+import type { PresetFileState } from './presetFile.ts'
 import {
   buildTerrainParams,
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_RESOLUTION,
   DEFAULT_SEED_INPUT,
   DEFAULT_SHAPING,
+  DEFAULT_SKI,
   findMatchingPresetId,
   parseSeedInput,
   TERRAIN_PRESETS,
 } from './presets.ts'
 import type { ExportSettings, ShapingParams, TerrainPreset } from './presets.ts'
-import type { ByteOrder, Heightmap, Seed, StandardResolution } from './types/terrain.ts'
+import type {
+  ByteOrder,
+  Heightmap,
+  Seed,
+  SkiHubKind,
+  SkiManualHub,
+  StandardResolution,
+  TerrainParams,
+} from './types/terrain.ts'
 
 /** Wait briefly after the last slider/input change before spawning a worker. */
 const GENERATION_DEBOUNCE_MS = 120
+
+/**
+ * Key describing the generation-relevant parameters only.
+ *
+ * Preview-only ski overlay toggles, manual hubs in auto mode, and ski shaping
+ * values while ski slopes are disabled do not change the heightmap, so they
+ * are normalized away to avoid needless worker runs.
+ */
+function createGenerationKey(params: TerrainParams): string {
+  if (!params.skiSlopesEnabled) {
+    return JSON.stringify({
+      ...params,
+      ...DEFAULT_SKI,
+      skiManualHubs: [],
+    })
+  }
+  return JSON.stringify({
+    ...params,
+    skiShowOverlay: true,
+    skiManualHubs: params.skiHubMode === 'auto' ? [] : params.skiManualHubs,
+  })
+}
 
 interface GeneratedTerrain {
   heightmap: Heightmap
@@ -38,11 +75,15 @@ export default function App() {
     ...DEFAULT_EXPORT_SETTINGS,
   }))
   const [previewMode, setPreviewMode] = useState<PreviewMode>('hillshade')
+  const [previewKind, setPreviewKind] = useState<PreviewKind>('2d')
+  const [terrainHeightScale, setTerrainHeightScale] = useState(DEFAULT_TERRAIN_HEIGHT_SCALE)
 
   const [status, setStatus] = useState<GenerationStatus>('idle')
   const [result, setResult] = useState<GeneratedTerrain | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [exportNotice, setExportNotice] = useState<string | null>(null)
+  const [presetNotice, setPresetNotice] = useState<PresetFileNotice | null>(null)
+  const [hubPlacementMode, setHubPlacementMode] = useState<SkiHubKind | null>(null)
 
   const resolvedSeed = useMemo(() => parseSeedInput(seedInput), [seedInput])
 
@@ -52,6 +93,12 @@ export default function App() {
     () => buildTerrainParams(shaping, resolution, resolvedSeed, DEFAULT_EXPORT_SETTINGS),
     [shaping, resolution, resolvedSeed],
   )
+  const generationParamsRef = useRef(generationParams)
+  generationParamsRef.current = generationParams
+  const generationKey = useMemo(
+    () => createGenerationKey(generationParams),
+    [generationParams],
+  )
 
   const terrainParams = useMemo(
     () => buildTerrainParams(shaping, resolution, resolvedSeed, exportSettings),
@@ -59,10 +106,14 @@ export default function App() {
   )
 
   const activePresetId = useMemo(() => findMatchingPresetId(shaping), [shaping])
+  const activeHubPlacementMode =
+    shaping.skiSlopesEnabled && shaping.skiHubMode !== 'auto' ? hubPlacementMode : null
+  const showSkiOverlay = shaping.skiSlopesEnabled && shaping.skiShowOverlay
 
   useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
+    const params = generationParamsRef.current
 
     setStatus('generating')
     setErrorMessage(null)
@@ -71,14 +122,14 @@ export default function App() {
     const timeout = window.setTimeout(() => {
       const startedAt = performance.now()
 
-      generateHeightmapInWorker(generationParams, controller.signal)
+      generateHeightmapInWorker(params, controller.signal)
         .then((heightmap) => {
           if (cancelled) {
             return
           }
           setResult({
             heightmap,
-            seed: generationParams.seed,
+            seed: params.seed,
             generationMs: performance.now() - startedAt,
           })
           setStatus('ready')
@@ -100,10 +151,147 @@ export default function App() {
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [generationParams])
+  }, [generationKey])
+
+  function handleShapingChange(next: ShapingParams) {
+    setShaping(next)
+    if (
+      hubPlacementMode !== null &&
+      (!next.skiSlopesEnabled || next.skiHubMode === 'auto')
+    ) {
+      setHubPlacementMode(null)
+    }
+  }
 
   function handleSelectPreset(preset: TerrainPreset) {
-    setShaping({ ...preset.shaping })
+    setShaping({
+      ...preset.shaping,
+      skiManualHubs: preset.shaping.skiManualHubs.map((hub) => ({ ...hub })),
+    })
+    setHubPlacementMode(null)
+    setPresetNotice(null)
+  }
+
+  function handleHubPlacementModeChange(kind: SkiHubKind | null) {
+    if (kind === null) {
+      setHubPlacementMode(null)
+      return
+    }
+    if (!shaping.skiSlopesEnabled || shaping.skiHubMode === 'auto') {
+      return
+    }
+    if (hubPlacementMode === kind) {
+      setHubPlacementMode(null)
+      return
+    }
+    setHubPlacementMode(kind)
+    setPreviewKind('2d')
+    if (!shaping.skiShowOverlay) {
+      setShaping((current) => ({ ...current, skiShowOverlay: true }))
+    }
+  }
+
+  function handlePlaceManualHub(x: number, y: number) {
+    if (activeHubPlacementMode === null) {
+      return
+    }
+    const kind = activeHubPlacementMode
+    setShaping((current) => {
+      if (!current.skiSlopesEnabled || current.skiHubMode === 'auto') {
+        return current
+      }
+      const existingIds = new Set(current.skiManualHubs.map((hub) => hub.id))
+      let index = current.skiManualHubs.length + 1
+      let id = `manual-${kind}-${index}`
+      while (existingIds.has(id)) {
+        index++
+        id = `manual-${kind}-${index}`
+      }
+      const hub: SkiManualHub = {
+        id,
+        kind,
+        x: Math.min(1, Math.max(0, x)),
+        y: Math.min(1, Math.max(0, y)),
+      }
+      return { ...current, skiManualHubs: [...current.skiManualHubs, hub] }
+    })
+  }
+
+  function handleUndoManualHub() {
+    setShaping((current) =>
+      current.skiManualHubs.length === 0
+        ? current
+        : { ...current, skiManualHubs: current.skiManualHubs.slice(0, -1) },
+    )
+  }
+
+  function handleClearManualHubs() {
+    setShaping((current) =>
+      current.skiManualHubs.length === 0
+        ? current
+        : { ...current, skiManualHubs: [] },
+    )
+  }
+
+  function capturePresetState(): PresetFileState {
+    return {
+      resolution,
+      seedInput,
+      shaping: {
+        ...shaping,
+        skiManualHubs: shaping.skiManualHubs.map((hub) => ({ ...hub })),
+      },
+      exportSettings: { ...exportSettings },
+      preview: {
+        kind: previewKind,
+        mode: previewMode,
+        terrainHeightScale,
+      },
+    }
+  }
+
+  function handleExportPreset() {
+    try {
+      const fileName = downloadPresetJson(capturePresetState())
+      setPresetNotice({ tone: 'success', message: `Saved ${fileName}` })
+    } catch (error) {
+      setPresetNotice({
+        tone: 'error',
+        message: `Preset export failed: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+
+  async function handleImportPresetFile(file: File) {
+    try {
+      const { state, issues } = parsePresetJson(await file.text())
+
+      setResolution(state.resolution)
+      setSeedInput(state.seedInput)
+      setShaping(state.shaping)
+      setExportSettings(state.exportSettings)
+      setPreviewKind(state.preview.kind)
+      setPreviewMode(state.preview.mode)
+      setTerrainHeightScale(state.preview.terrainHeightScale)
+      setHubPlacementMode(null)
+      setExportNotice(null)
+
+      if (issues.length === 0) {
+        setPresetNotice({ tone: 'success', message: `Imported ${file.name}` })
+      } else {
+        const shown = issues.slice(0, 3).join(', ')
+        const extra = issues.length > 3 ? ` +${issues.length - 3} more` : ''
+        setPresetNotice({
+          tone: 'warning',
+          message: `Imported ${file.name} · defaults used for ${shown}${extra}`,
+        })
+      }
+    } catch (error) {
+      setPresetNotice({
+        tone: 'error',
+        message: `Preset import failed: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
   }
 
   function handleRandomizeSeed() {
@@ -181,6 +369,9 @@ export default function App() {
               presets={TERRAIN_PRESETS}
               activePresetId={activePresetId}
               onSelect={handleSelectPreset}
+              onExportPreset={handleExportPreset}
+              onImportPresetFile={handleImportPresetFile}
+              presetNotice={presetNotice}
             />
             <OutputControls
               resolution={resolution}
@@ -189,7 +380,14 @@ export default function App() {
               onSeedInputChange={setSeedInput}
               onRandomizeSeed={handleRandomizeSeed}
             />
-            <ShapingControls shaping={shaping} onChange={setShaping} />
+            <ShapingControls
+              shaping={shaping}
+              onChange={handleShapingChange}
+              hubPlacementMode={activeHubPlacementMode}
+              onHubPlacementModeChange={handleHubPlacementModeChange}
+              onUndoManualHub={handleUndoManualHub}
+              onClearManualHubs={handleClearManualHubs}
+            />
             <ExportPanel
               status={status}
               generationMs={result?.generationMs ?? null}
@@ -204,6 +402,12 @@ export default function App() {
               seed={result?.seed ?? resolvedSeed}
               exportNotice={exportNotice}
             />
+            <UnityImportReference
+              width={resolution}
+              height={resolution}
+              byteOrder={exportSettings.byteOrder}
+              flipY={exportSettings.flipY}
+            />
           </div>
 
           <div className="order-first lg:sticky lg:top-6 lg:order-2">
@@ -211,7 +415,14 @@ export default function App() {
               heightmap={result?.heightmap ?? null}
               mode={previewMode}
               onModeChange={setPreviewMode}
+              previewKind={previewKind}
+              onPreviewKindChange={setPreviewKind}
+              terrainHeightScale={terrainHeightScale}
+              onTerrainHeightScaleChange={setTerrainHeightScale}
               generating={status === 'generating' || status === 'idle'}
+              showSkiOverlay={showSkiOverlay}
+              hubPlacementMode={activeHubPlacementMode}
+              onPlaceHub={handlePlaceManualHub}
             />
           </div>
         </div>

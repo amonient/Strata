@@ -1,4 +1,11 @@
-import type { ByteOrder, Seed, StandardResolution, TerrainParams } from './types/terrain.ts'
+import type {
+  ByteOrder,
+  Seed,
+  SkiHubMode,
+  SkiManualHub,
+  StandardResolution,
+  TerrainParams,
+} from './types/terrain.ts'
 
 /** Shaping controls exposed in the UI. Serialization and inversion stay fixed. */
 export interface ShapingParams {
@@ -24,6 +31,20 @@ export interface ShapingParams {
   breakOffStrength: number
   breakOffScale: number
   cliffSteepness: number
+  erosionIterations: number
+  erosionTalus: number
+  erosionStrength: number
+  edgeFlatten: number
+  skiSlopesEnabled: boolean
+  skiHubMode: SkiHubMode
+  skiMountainScale: number
+  skiRunWidth: number
+  skiBaseSteepness: number
+  skiSteepnessVariation: number
+  skiWinding: number
+  skiCarveDepth: number
+  skiShowOverlay: boolean
+  skiManualHubs: SkiManualHub[]
 }
 
 /** Default Island Mode values; presets start with island mode off. */
@@ -62,6 +83,48 @@ export const DEFAULT_FRACTURE: Readonly<
   cliffSteepness: 0.4,
 }
 
+/** Default thermal erosion values; iterations default to 0 (off). */
+export const DEFAULT_EROSION: Readonly<
+  Pick<ShapingParams, 'erosionIterations' | 'erosionTalus' | 'erosionStrength'>
+> = {
+  erosionIterations: 0,
+  erosionTalus: 0.004,
+  erosionStrength: 0.45,
+}
+
+/** Default edge/seam flattening; 0 leaves the outer border untouched. */
+export const DEFAULT_EDGE: Readonly<Pick<ShapingParams, 'edgeFlatten'>> = {
+  edgeFlatten: 0,
+}
+
+/** Default ski-slope values; starter presets start with ski slopes off. */
+export const DEFAULT_SKI: Readonly<
+  Pick<
+    ShapingParams,
+    | 'skiSlopesEnabled'
+    | 'skiHubMode'
+    | 'skiMountainScale'
+    | 'skiRunWidth'
+    | 'skiBaseSteepness'
+    | 'skiSteepnessVariation'
+    | 'skiWinding'
+    | 'skiCarveDepth'
+    | 'skiShowOverlay'
+    | 'skiManualHubs'
+  >
+> = {
+  skiSlopesEnabled: false,
+  skiHubMode: 'hybrid',
+  skiMountainScale: 0.5,
+  skiRunWidth: 0.018,
+  skiBaseSteepness: 1,
+  skiSteepnessVariation: 0.55,
+  skiWinding: 0.65,
+  skiCarveDepth: 0.55,
+  skiShowOverlay: true,
+  skiManualHubs: [],
+}
+
 export interface TerrainPreset {
   id: string
   name: string
@@ -90,6 +153,10 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
+      ...DEFAULT_EROSION,
+      ...DEFAULT_EDGE,
+      ...DEFAULT_SKI,
+      skiManualHubs: [],
       scale: 4.2,
       octaves: 5,
       lacunarity: 2,
@@ -111,6 +178,10 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
+      ...DEFAULT_EROSION,
+      ...DEFAULT_EDGE,
+      ...DEFAULT_SKI,
+      skiManualHubs: [],
       scale: 2.2,
       octaves: 4,
       lacunarity: 2,
@@ -132,6 +203,10 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
+      ...DEFAULT_EROSION,
+      ...DEFAULT_EDGE,
+      ...DEFAULT_SKI,
+      skiManualHubs: [],
       scale: 2.8,
       octaves: 5,
       lacunarity: 2,
@@ -153,6 +228,10 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
+      ...DEFAULT_EROSION,
+      ...DEFAULT_EDGE,
+      ...DEFAULT_SKI,
+      skiManualHubs: [],
       scale: 3.2,
       octaves: 5,
       lacunarity: 2,
@@ -179,6 +258,10 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
+      ...DEFAULT_EROSION,
+      ...DEFAULT_EDGE,
+      ...DEFAULT_SKI,
+      skiManualHubs: [],
       scale: 3.6,
       octaves: 5,
       lacunarity: 2,
@@ -201,6 +284,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       breakOffStrength: 0.8,
       breakOffScale: 5.5,
       cliffSteepness: 0.75,
+      erosionIterations: 8,
     },
   },
 ]
@@ -255,6 +339,9 @@ export function buildTerrainParams(
     breakOffStrength: shaping.breakOffStrength,
     breakOffScale: shaping.breakOffScale,
     cliffSteepness: shaping.cliffSteepness,
+    erosionIterations: shaping.erosionIterations,
+    erosionTalus: shaping.erosionTalus,
+    erosionStrength: shaping.erosionStrength,
     islandMode: shaping.islandMode,
     islandBorderHeight: shaping.islandBorderHeight,
     islandRadius: shaping.islandRadius,
@@ -263,9 +350,39 @@ export function buildTerrainParams(
     coastDetail: shaping.coastDetail,
     coastJaggedness: shaping.coastJaggedness,
     coastalShelfWidth: shaping.coastalShelfWidth,
+    edgeFlatten: shaping.edgeFlatten,
+    skiSlopesEnabled: shaping.skiSlopesEnabled,
+    skiHubMode: shaping.skiHubMode,
+    skiMountainScale: shaping.skiMountainScale,
+    skiRunWidth: shaping.skiRunWidth,
+    skiBaseSteepness: shaping.skiBaseSteepness,
+    skiSteepnessVariation: shaping.skiSteepnessVariation,
+    skiWinding: shaping.skiWinding,
+    skiCarveDepth: shaping.skiCarveDepth,
+    skiShowOverlay: shaping.skiShowOverlay,
+    skiManualHubs: shaping.skiManualHubs.map((hub) => ({ ...hub })),
     byteOrder: exportSettings.byteOrder,
     flipY: exportSettings.flipY,
   }
+}
+
+function sameManualHubs(a: readonly SkiManualHub[], b: readonly SkiManualHub[]): boolean {
+  if (a.length !== b.length) {
+    return false
+  }
+  for (let i = 0; i < a.length; i++) {
+    const hubA = a[i]
+    const hubB = b[i]
+    if (
+      hubA.id !== hubB.id ||
+      hubA.kind !== hubB.kind ||
+      hubA.x !== hubB.x ||
+      hubA.y !== hubB.y
+    ) {
+      return false
+    }
+  }
+  return true
 }
 
 function sameShaping(a: ShapingParams, b: ShapingParams): boolean {
@@ -291,7 +408,21 @@ function sameShaping(a: ShapingParams, b: ShapingParams): boolean {
     a.coastalShelfWidth === b.coastalShelfWidth &&
     a.breakOffStrength === b.breakOffStrength &&
     a.breakOffScale === b.breakOffScale &&
-    a.cliffSteepness === b.cliffSteepness
+    a.cliffSteepness === b.cliffSteepness &&
+    a.erosionIterations === b.erosionIterations &&
+    a.erosionTalus === b.erosionTalus &&
+    a.erosionStrength === b.erosionStrength &&
+    a.edgeFlatten === b.edgeFlatten &&
+    a.skiSlopesEnabled === b.skiSlopesEnabled &&
+    a.skiHubMode === b.skiHubMode &&
+    a.skiMountainScale === b.skiMountainScale &&
+    a.skiRunWidth === b.skiRunWidth &&
+    a.skiBaseSteepness === b.skiBaseSteepness &&
+    a.skiSteepnessVariation === b.skiSteepnessVariation &&
+    a.skiWinding === b.skiWinding &&
+    a.skiCarveDepth === b.skiCarveDepth &&
+    a.skiShowOverlay === b.skiShowOverlay &&
+    sameManualHubs(a.skiManualHubs, b.skiManualHubs)
   )
 }
 

@@ -269,6 +269,22 @@ function resampleHeights(
 }
 
 /**
+ * Resample a heightmap to a target grid using the same preview rules as
+ * `renderPreviewPixels`: exact area averaging when downscaling, bilinear
+ * interpolation when upscaling. Validates the heightmap and target dimensions.
+ */
+export function resampleHeightmap(
+  heightmap: Heightmap,
+  targetWidth: number,
+  targetHeight: number,
+): Float32Array {
+  validateHeightmap(heightmap)
+  assertTargetDimension('width', targetWidth)
+  assertTargetDimension('height', targetHeight)
+  return resampleHeights(heightmap, targetWidth, targetHeight)
+}
+
+/**
  * Render a heightmap preview to raw RGBA pixels (`width * height * 4` bytes).
  *
  * Pure and DOM-free, so it is used by the canvas helpers below and is easy to

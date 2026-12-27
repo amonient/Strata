@@ -6,9 +6,9 @@
   <strong>A lightweight local web app for generating low-poly stylized mountain heightmaps for Unity terrains.</strong>
 </p>
 
-<p align="center"> Built with Vite, React, TypeScript, and Tailwind CSS. </p>
-<p align="center"> The app includes a full generator UI, a deterministic ridged-multifractal heightmap engine, Unity RAW export, a fast live canvas preview, and Web Worker generation so large grids stay responsive. </p>
-
+<p align="center">
+  Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a deterministic terrain generator, Unity RAW export, live 2D and 3D previews, ski slopes, and Web Worker generation.
+</p>
 ## Installation
 
 ### Prerequisites
@@ -59,7 +59,7 @@ If port 5173 is already in use, Vite may print a different URL. Use the one show
 From the project folder, run any of the following:
 
 ```sh
-npm test           # engine, export, preview, and preset tests
+npm test           # engine, ski slopes, export, 2D/3D preview, ski overlay, preset, and preset-file tests
 npm run typecheck  # TypeScript check
 npm run build      # typecheck and create the production build in dist/
 npm run preview    # serve the production build after building
@@ -74,11 +74,12 @@ Open the URL printed by the preview command to view the production build.
 - **PowerShell cannot run npm.ps1** — On Windows, use `npm.cmd ci` and `npm.cmd run dev` instead.
 - **Page does not open** — Confirm the server is still running and open the exact local URL printed in the terminal.
 - **Large terrain takes time** — Start with a smaller resolution while adjusting settings. Generation runs in a Web Worker.
+
 ## Using the app
 
-1. Pick a starter preset — **Sharp Alpine Ridges**, **Broad Rolling Peaks**, **Stepped Highland**, **Central Island Peak**, or **Fractured Island & Crags** — then choose a Unity standard resolution (`33`, `65`, `129`, `257`, `513`, `1025`, `2049`, or `4097`) and enter a seed (numbers or text) or press **Randomize Seed**. Presets change sculpting parameters only, keeping your seed and resolution.
-2. Dial in the terrain with **Mountain Scale**, **Ridge Sharpness**, **Octaves**, **Valley Floor**, **Domain Warp Strength**, **Warp Scale**, optional **Terracing** (Steps and Strength), optional **Island Mode** (Border Height, Island Radius, Falloff Curve, Shoreline Warp, Coast Detail, Coast Jaggedness, Coastal Shelf Width), and **Fracturing & Cliffs** (Break-Off Strength, Break-Off Scale, Cliff Steepness). Island Mode surrounds the mountain with flat border land at the chosen base height and carves a detailed, jagged coastline with coves, peninsulas, and a configurable coastal shelf, with every outer edge settling exactly on the border height for seamless neighbours. Fracturing breaks elevated ridges into separated fault blocks, rifts, and crags while Cliff Steepness sharpens mid-slope transitions. Generation runs in a Web Worker after a short debounce; switch the preview between **Hillshade** and **Heightmap** at any time.
-3. Under **Unity .RAW export**, choose byte order (**Windows** / little-endian or **Mac** / big-endian) and **Flip Y**, then press **Export .RAW**. The status line shows the generation time, target filename, and a confirmation after download.
+1. Pick a starter preset — **Sharp Alpine Ridges**, **Broad Rolling Peaks**, **Stepped Highland**, **Central Island Peak**, or **Fractured Island & Crags** — then choose a Unity standard resolution (`33`, `65`, `129`, `257`, `513`, `1025`, `2049`, or `4097`) and enter a seed (numbers or text) or press **Randomize Seed**. Presets change sculpting parameters only, keeping your seed and resolution. Use **Export Preset JSON** and **Import Preset JSON** to save or restore a full setup (seed, resolution, all shaping controls, export flags, and preview settings); imported files are validated field by field and missing or invalid values fall back to defaults.
+2. Dial in the terrain with **Mountain Scale**, **Ridge Sharpness**, **Octaves**, **Valley Floor**, **Domain Warp Strength**, **Warp Scale**, optional **Terracing** (Steps and Strength), optional **Island Mode** (Border Height, Island Radius, Falloff Curve, Shoreline Warp, Coast Detail, Coast Jaggedness, Coastal Shelf Width), **Fracturing & Cliffs** (Break-Off Strength, Break-Off Scale, Cliff Steepness), **Edges & Seams** (Edge Flatten), optional **Ski Slopes**, and **Erosion** (Erosion Iterations, Talus Threshold, Erosion Strength). Island Mode surrounds the mountain with flat border land at the chosen base height and carves a detailed, jagged coastline with coves, peninsulas, and a configurable coastal shelf, with every outer edge settling exactly on the border height for seamless neighbours. Fracturing breaks elevated ridges into separated fault blocks, rifts, and crags while Cliff Steepness sharpens mid-slope transitions. Edge Flatten (off at 0) smoothly blends the outer 15% border band toward Island Border Height in island mode or Valley Floor otherwise, pinning every border sample exactly at 1.0 for clean seams when stitching neighboring terrains. Thermal erosion (off at 0 iterations) slides steep-slope material into talus skirts and smooths rough spikes while keeping ridges recognizable. **Ski Slopes** (off by default) links winding, graded ski runs between ridge-top top hubs and valley/foothill bottom hubs, scales hub and run counts with **Mountain Scale** (2+2 hubs / ~6 runs up to 6+6 hubs / ~26 runs), and carves subtle pistes with graded centers and side banks; **Hub Mode** chooses **Auto** terrain-picked hubs, **Manual** hubs only, or **Hybrid** (manual hubs plus automatic fill), **Run Width**, **Base Steepness**, **Steepness Variation**, **Winding**, and **Carve Depth** shape the runs (0 carve depth is overlay-only), and **Show 2D Overlay** draws color-coded runs (green Easy, blue Intermediate, red Advanced) with amber triangle top hubs and cyan circle bottom hubs. Use **Place Top Hub** / **Place Bottom Hub** (with **Undo Hub** and **Clear Manual Hubs**) and click the 2D preview to place custom hubs; manual hubs get a white ring. The overlay and hub placement are 2D preview only and never change the exported elevation data, and toggling the overlay alone does not regenerate terrain. Generation runs in a Web Worker after a short debounce. Switch the preview between **2D** (with **Hillshade** / **Heightmap** shading) and **3D** at any time: the 3D preview uses a fast flat-shaded mesh downsampled to at most 128 × 128, supports drag-to-orbit, scroll-to-zoom, right-drag (or Shift-drag) to pan, and double-click or **Reset view** to recenter, and includes a preview-only **Terrain Height Scale** slider (0.1–1.0 of terrain width) so you can match your Unity Terrain Height before exporting.
+3. Under **Unity .RAW export**, choose byte order (**Windows** / little-endian or **Mac** / big-endian) and **Flip Y**, then press **Export .RAW**. The status line shows the generation time, target filename, and a confirmation after download. The **Unity import reference** card below summarizes the active resolution, exact `.raw` byte size, 16-bit format, byte order and Flip Vertically reminders, and the Terrain Width/Length/Height settings to match in Unity's Terrain Inspector.
 
 Generation is deterministic: the same settings and seed always reproduce the same terrain. The status indicator, seed, resolution, and export flags are visible at a glance in the UI, with the preview pinned on desktop while you adjust sliders.
 
@@ -91,15 +92,27 @@ import {
   downloadRawHeightmap,
   encodeRawHeightmap,
 } from './engine/exportRaw.ts'
-import { renderPreview } from './engine/renderPreview.ts'
+import { renderPreview, resampleHeightmap } from './engine/renderPreview.ts'
+import {
+  createTerrain3DField,
+  createTerrain3DMesh,
+  renderTerrain3D,
+} from './engine/renderPreview3d.ts'
 import { generateHeightmapInWorker } from './engine/heightmapWorkerClient.ts'
+import {
+  downloadPresetJson,
+  parsePresetJson,
+  serializePresetJson,
+} from './presetFile.ts'
 ```
 
-- `generateHeightmap(params)` runs synchronously and returns `{ data: Float32Array, width, height }` normalized to `[0, 1]`. Island parameters (`islandMode`, `islandBorderHeight`, `islandRadius`, `islandFalloff`, `islandNoiseWarp`) and coastline parameters (`coastDetail`, `coastJaggedness`, `coastalShelfWidth`) optionally mask the terrain onto flat surrounding land with an irregular shoreline; fracture parameters (`breakOffStrength`, `breakOffScale`) carve rifts and fault blocks, and `cliffSteepness` sharpens mid-slope transitions.
+- `generateHeightmap(params)` runs synchronously and returns `{ data: Float32Array, width, height, skiSlopes? }` normalized to `[0, 1]`. Island parameters (`islandMode`, `islandBorderHeight`, `islandRadius`, `islandFalloff`, `islandNoiseWarp`) and coastline parameters (`coastDetail`, `coastJaggedness`, `coastalShelfWidth`) optionally mask the terrain onto flat surrounding land with an irregular shoreline; fracture parameters (`breakOffStrength`, `breakOffScale`) carve rifts and fault blocks, `cliffSteepness` sharpens mid-slope transitions, thermal erosion (`erosionIterations`, `erosionTalus`, `erosionStrength`) relaxes steep slopes into talus while keeping island borders exact, ski slope parameters (`skiSlopesEnabled`, `skiHubMode`, `skiMountainScale`, `skiRunWidth`, `skiBaseSteepness`, `skiSteepnessVariation`, `skiWinding`, `skiCarveDepth`, `skiManualHubs`) place top/bottom lift hubs, link winding runs, and carve graded pistes while preserving borders and attaching `skiSlopes` (`hubs`, `topHubs`, `bottomHubs`, `runs` with polyline points, steepness, difficulty, width, length), and `edgeFlatten` (`0`–`1`) smoothly flattens the outer 15% border band toward `islandBorderHeight` (island mode) or `valleyFloor`, pinning the border exactly at `edgeFlatten = 1`.
 - `generateHeightmapInWorker(params, signal?)` runs the same generator in a dedicated module Web Worker, transfers the resulting buffer, and supports cancellation through an `AbortSignal`.
 - `encodeRawHeightmap(heightmap, options?)` produces a headerless 16-bit little- or big-endian RAW `ArrayBuffer` (defaults: Unity-ready little-endian, bottom-to-top rows). `downloadRawHeightmap` encodes and downloads a file named like `mountain_2049x2049_seed-1234.raw`.
-- `renderPreview(canvas, heightmap, options?)` draws a fast grayscale or directional hillshade `ImageData` preview, area-downsampling large maps to the canvas size.
-- `src/presets.ts` holds the starter presets and pure UI helpers (`parseSeedInput`, `buildTerrainParams`, `findMatchingPresetId`); `src/components/` contains the UI panels and controls built on those helpers, while `src/App.tsx` coordinates state, worker generation, preview, and export.
+- `renderPreview(canvas, heightmap, options?)` draws a fast grayscale or directional hillshade `ImageData` preview, area-downsampling large maps to the canvas size. `resampleHeightmap(heightmap, width, height)` exposes that same area-average/bilinear resampling for other previews.
+- `createTerrain3DField(heightmap)` downsamples a heightmap to at most 128 × 128, `createTerrain3DMesh(field, { terrainHeightScale })` builds a pre-lit flat-shaded triangle mesh with vertical relief as a fraction of terrain width, and `renderTerrain3D(canvas, mesh, view, options?)` software-rasterizes it on a plain 2D canvas with orbit (`yaw`, `pitch`), `zoom`, and `panX`/`panY` camera state plus cached frame buffers. `renderTerrain3DPixels(mesh, view, width, height)` is the DOM-free core.
+- `generateSkiSlopes.ts` exports `applySkiSlopes` plus layout helpers (`estimateSkiCounts`, `getSkiHubTargets`, `getSkiRunTarget`), and `skiOverlay.ts` provides `renderSkiOverlay`, difficulty colors, and normalized/pointer coordinate mapping for the 2D preview.
+- `src/presets.ts` holds the starter presets and pure UI helpers (`parseSeedInput`, `buildTerrainParams`, `findMatchingPresetId`); `src/presetFile.ts` handles versioned JSON preset documents (`serializePresetJson`, `parsePresetJson`, `downloadPresetJson`) with per-field fallback validation; `src/components/` contains the UI panels and controls built on those helpers, while `src/App.tsx` coordinates state, worker generation, preview, ski hub placement, preset files, and export.
 
 For Unity, use **Import Raw** with Depth **16 Bit**, the matching resolution, Byte Order **Windows** for the default export, Flip Vertically **Off**, and set Terrain Width/Length/Height in metres (for example 4000 m × 4000 m, 600 m tall). The default `Flip Y` toggle keeps rows bottom-up so Unity's Flip Vertically should stay off; if you turn Flip Y off in the app, turn Flip Vertically on in Unity.
 

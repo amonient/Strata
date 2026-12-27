@@ -27,6 +27,9 @@ const baseParams: TerrainParams = {
   breakOffStrength: 0.35,
   breakOffScale: 3.5,
   cliffSteepness: 0.4,
+  erosionIterations: 0,
+  erosionTalus: 0.004,
+  erosionStrength: 0.45,
   islandMode: false,
   islandBorderHeight: 0,
   islandRadius: 0.75,
@@ -35,6 +38,17 @@ const baseParams: TerrainParams = {
   coastDetail: 0.55,
   coastJaggedness: 0.45,
   coastalShelfWidth: 0.12,
+  edgeFlatten: 0,
+  skiSlopesEnabled: false,
+  skiHubMode: 'hybrid',
+  skiMountainScale: 0.5,
+  skiRunWidth: 0.018,
+  skiBaseSteepness: 1,
+  skiSteepnessVariation: 0.55,
+  skiWinding: 0.65,
+  skiCarveDepth: 0.55,
+  skiShowOverlay: true,
+  skiManualHubs: [],
   byteOrder: 'little',
   flipY: false,
 }
@@ -259,6 +273,7 @@ describe('generateHeightmap', () => {
           valleyFloor: 0.15,
           terraceSteps: 7,
           terraceStrength: 0.8,
+          edgeFlatten: 1,
           invert,
         }),
       )
@@ -594,6 +609,227 @@ describe('generateHeightmap', () => {
     assert.ok(spread(steep.data) > spread(gentle.data))
   })
 
+  it('relaxes steep slopes with thermal erosion while staying bounded', () => {
+    const size = 129
+    const base = {
+      resolution: size,
+      valleyFloor: 0,
+      invert: false,
+      islandMode: false,
+      cliffSteepness: 0,
+      breakOffStrength: 0,
+      erosionIterations: 0,
+    }
+    const off = generateHeightmap(params(base))
+    const erodedConfig = {
+      ...base,
+      erosionIterations: 10,
+      erosionTalus: 0.004,
+      erosionStrength: 0.45,
+    }
+    const eroded = generateHeightmap(params(erodedConfig))
+    const again = generateHeightmap(params(erodedConfig))
+    const zeroStrength = generateHeightmap(
+      params({ ...base, erosionIterations: 10, erosionStrength: 0 }),
+    )
+    const zeroIterations = generateHeightmap(
+      params({ ...base, erosionIterations: 0, erosionTalus: 0.02, erosionStrength: 1 }),
+    )
+
+    assert.deepEqual(zeroStrength.data, off.data)
+    assert.deepEqual(zeroIterations.data, off.data)
+    assert.deepEqual(eroded.data, again.data)
+    assert.notDeepEqual(eroded.data, off.data)
+
+    const erodedRange = range(eroded.data)
+    assert.ok(erodedRange.min >= 0 && erodedRange.max <= 1)
+
+    const totalVariation = (data: Float32Array) => {
+      let sum = 0
+      for (let row = 0; row < size; row++) {
+        const rowStart = row * size
+        for (let column = 0; column < size - 1; column++) {
+          sum += Math.abs(data[rowStart + column] - data[rowStart + column + 1])
+        }
+      }
+      for (let row = 0; row < size - 1; row++) {
+        for (let column = 0; column < size; column++) {
+          sum += Math.abs(data[row * size + column] - data[(row + 1) * size + column])
+        }
+      }
+      return sum
+    }
+    const mean = (data: Float32Array) => {
+      let sum = 0
+      for (let i = 0; i < data.length; i++) sum += data[i]
+      return sum / data.length
+    }
+    const correlation = (a: Float32Array, b: Float32Array) => {
+      const meanA = mean(a)
+      const meanB = mean(b)
+      let covariance = 0
+      let varianceA = 0
+      let varianceB = 0
+      for (let i = 0; i < a.length; i++) {
+        const da = a[i] - meanA
+        const db = b[i] - meanB
+        covariance += da * db
+        varianceA += da * da
+        varianceB += db * db
+      }
+      return covariance / Math.sqrt(varianceA * varianceB)
+    }
+
+    const offVariation = totalVariation(off.data)
+    assert.ok(totalVariation(eroded.data) < offVariation)
+    // Material is conserved away from clamped extremes, so the mean holds.
+    assert.ok(Math.abs(mean(eroded.data) - mean(off.data)) < 1e-4)
+    // Broad ridge shapes survive; erosion only softens steep local slopes.
+    assert.ok(correlation(off.data, eroded.data) > 0.95)
+
+    const lowTalus = generateHeightmap(
+      params({ ...base, erosionIterations: 8, erosionTalus: 0.0005, erosionStrength: 0.45 }),
+    )
+    const highTalus = generateHeightmap(
+      params({ ...base, erosionIterations: 8, erosionTalus: 0.02, erosionStrength: 0.45 }),
+    )
+    const gentle = generateHeightmap(
+      params({ ...base, erosionIterations: 8, erosionTalus: 0.004, erosionStrength: 0.1 }),
+    )
+    const strong = generateHeightmap(
+      params({ ...base, erosionIterations: 8, erosionTalus: 0.004, erosionStrength: 1 }),
+    )
+
+    assert.ok(totalVariation(lowTalus.data) < totalVariation(highTalus.data))
+    assert.ok(totalVariation(highTalus.data) < offVariation)
+    assert.ok(totalVariation(strong.data) < totalVariation(gentle.data))
+    assert.ok(totalVariation(gentle.data) < offVariation)
+  })
+
+  it('keeps island borders pinned while eroding inland terrain', () => {
+    const border = 0.08
+    const config = params({
+      resolution: 97,
+      islandMode: true,
+      islandBorderHeight: border,
+      islandRadius: 0.82,
+      islandFalloff: 2.3,
+      islandNoiseWarp: 0.2,
+      coastDetail: 0.8,
+      coastJaggedness: 0.75,
+      coastalShelfWidth: 0.1,
+      erosionIterations: 24,
+      erosionTalus: 0.0005,
+      erosionStrength: 1,
+    })
+    const plain = generateHeightmap({ ...config, erosionIterations: 0 })
+    const eroded = generateHeightmap(config)
+    const storedBorder = Math.fround(border)
+
+    for (let column = 0; column < eroded.width; column++) {
+      assert.equal(eroded.data[column], storedBorder)
+      assert.equal(eroded.data[(eroded.height - 1) * eroded.width + column], storedBorder)
+    }
+    for (let row = 0; row < eroded.height; row++) {
+      assert.equal(eroded.data[row * eroded.width], storedBorder)
+      assert.equal(eroded.data[row * eroded.width + eroded.width - 1], storedBorder)
+    }
+
+    assert.notDeepEqual(eroded.data, plain.data)
+    const erodedRange = range(eroded.data)
+    assert.ok(erodedRange.min >= border - 1e-6)
+    assert.ok(erodedRange.max <= 1)
+    const center = eroded.data[48 * eroded.width + 48]
+    assert.ok(center > border + 0.05)
+  })
+
+  it('flattens edges toward valleyFloor outside island mode when edgeFlatten is enabled', () => {
+    const size = 129
+    const base = {
+      resolution: size,
+      valleyFloor: 0.15,
+      invert: false,
+      islandMode: false,
+    }
+    const off = generateHeightmap(params({ ...base, edgeFlatten: 0 }))
+    const again = generateHeightmap(params({ ...base, edgeFlatten: 0 }))
+    const half = generateHeightmap(params({ ...base, edgeFlatten: 0.5 }))
+    const full = generateHeightmap(params({ ...base, edgeFlatten: 1 }))
+    const target = Math.fround(base.valleyFloor)
+
+    assert.deepEqual(off.data, again.data)
+    assert.notDeepEqual(half.data, off.data)
+    assert.notDeepEqual(full.data, half.data)
+
+    // At full strength the entire outer ring equals valleyFloor exactly.
+    for (let column = 0; column < size; column++) {
+      assert.equal(full.data[column], target)
+      assert.equal(full.data[(size - 1) * size + column], target)
+    }
+    for (let row = 0; row < size; row++) {
+      assert.equal(full.data[row * size], target)
+      assert.equal(full.data[row * size + size - 1], target)
+    }
+
+    // Half strength blends the border halfway toward the target.
+    for (let column = 0; column < size; column++) {
+      const expected = off.data[column] + (base.valleyFloor - off.data[column]) * 0.5
+      assert.ok(Math.abs(half.data[column] - expected) < 1e-6)
+    }
+
+    // The interior beyond the 15% border band is untouched, and heights stay bounded.
+    const center = (size - 1) / 2
+    assert.equal(full.data[center * size + center], off.data[center * size + center])
+    const fullRange = range(full.data)
+    assert.ok(fullRange.min >= 0 && fullRange.max <= 1)
+
+    // Without a raised valley floor, the default target is zero.
+    const zeroTarget = generateHeightmap(
+      params({ resolution: 65, valleyFloor: 0, islandMode: false, edgeFlatten: 1 }),
+    )
+    for (let column = 0; column < 65; column++) {
+      assert.equal(zeroTarget.data[column], 0)
+      assert.equal(zeroTarget.data[64 * 65 + column], 0)
+    }
+  })
+
+  it('targets islandBorderHeight when edgeFlatten is enabled in island mode', () => {
+    const size = 129
+    const base = {
+      resolution: size,
+      islandMode: true,
+      islandBorderHeight: 0.3,
+      islandRadius: 0.95,
+      islandFalloff: 1,
+      islandNoiseWarp: 0,
+      coastDetail: 0,
+      coastJaggedness: 0,
+      coastalShelfWidth: 0.4,
+    }
+    const off = generateHeightmap(params({ ...base, edgeFlatten: 0 }))
+    const flattened = generateHeightmap(params({ ...base, edgeFlatten: 1 }))
+    const storedTarget = Math.fround(base.islandBorderHeight)
+
+    // Border ring stays pinned to the island border height.
+    for (let column = 0; column < size; column++) {
+      assert.equal(flattened.data[column], storedTarget)
+      assert.equal(flattened.data[(size - 1) * size + column], storedTarget)
+    }
+    for (let row = 0; row < size; row++) {
+      assert.equal(flattened.data[row * size], storedTarget)
+      assert.equal(flattened.data[row * size + size - 1], storedTarget)
+    }
+
+    // Island edges were already pinned; flattening pulls interior shelf areas
+    // toward the border target while leaving the center untouched.
+    assert.notDeepEqual(flattened.data, off.data)
+    const center = (size - 1) / 2
+    assert.equal(flattened.data[center * size + center], off.data[center * size + center])
+    const flattenedRange = range(flattened.data)
+    assert.ok(flattenedRange.min >= base.islandBorderHeight - 1e-6)
+    assert.ok(flattenedRange.max <= 1)
+  })
+
   it('rejects invalid parameters', () => {
     assert.throws(() => generateHeightmap(params({ resolution: 0 })), RangeError)
     assert.throws(() => generateHeightmap(params({ resolution: 64.5 })), RangeError)
@@ -614,6 +850,13 @@ describe('generateHeightmap', () => {
     assert.throws(() => generateHeightmap(params({ breakOffScale: 16.5 })), RangeError)
     assert.throws(() => generateHeightmap(params({ cliffSteepness: -0.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ cliffSteepness: 1.1 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionIterations: -1 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionIterations: 41 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionIterations: 1.5 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionTalus: 0.0004 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionTalus: 0.0201 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionStrength: -0.1 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ erosionStrength: 1.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ islandBorderHeight: -0.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ islandBorderHeight: 1.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ islandRadius: 0.05 })), RangeError)
@@ -628,6 +871,9 @@ describe('generateHeightmap', () => {
     assert.throws(() => generateHeightmap(params({ coastJaggedness: 1.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ coastalShelfWidth: -0.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ coastalShelfWidth: 0.6 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ edgeFlatten: -0.1 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ edgeFlatten: 1.1 })), RangeError)
+    assert.throws(() => generateHeightmap(params({ edgeFlatten: Number.NaN })), RangeError)
     assert.throws(
       () => generateHeightmap(params({ islandMode: 'yes' as unknown as boolean })),
       RangeError,

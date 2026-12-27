@@ -4,12 +4,17 @@ import { generateHeightmap } from './engine/generateHeightmap.ts'
 import {
   buildTerrainParams,
   DEFAULT_COAST,
+  DEFAULT_EDGE,
+  DEFAULT_EROSION,
   DEFAULT_FRACTURE,
   DEFAULT_SHAPING,
+  DEFAULT_SKI,
   findMatchingPresetId,
   parseSeedInput,
   TERRAIN_PRESETS,
 } from './presets.ts'
+import type { ShapingParams } from './presets.ts'
+import type { SkiManualHub } from './types/terrain.ts'
 
 describe('parseSeedInput', () => {
   it('parses safe integer strings as numeric seeds and hashes other text', () => {
@@ -39,6 +44,95 @@ describe('terrain presets and parameter building', () => {
     )
     assert.equal(findMatchingPresetId({ ...DEFAULT_SHAPING, terraceEnabled: true }), null)
     assert.equal(findMatchingPresetId({ ...DEFAULT_SHAPING, islandMode: true }), null)
+    assert.equal(
+      findMatchingPresetId({
+        ...DEFAULT_SHAPING,
+        erosionIterations: DEFAULT_SHAPING.erosionIterations + 1,
+      }),
+      null,
+    )
+    assert.equal(
+      findMatchingPresetId({ ...DEFAULT_SHAPING, erosionTalus: 0.01 }),
+      null,
+    )
+    assert.equal(
+      findMatchingPresetId({ ...DEFAULT_SHAPING, erosionStrength: 0.8 }),
+      null,
+    )
+    assert.equal(
+      findMatchingPresetId({ ...DEFAULT_SHAPING, edgeFlatten: 0.5 }),
+      null,
+    )
+    assert.equal(DEFAULT_SHAPING.edgeFlatten, DEFAULT_EDGE.edgeFlatten)
+    assert.equal(DEFAULT_EDGE.edgeFlatten, 0)
+    for (const preset of TERRAIN_PRESETS) {
+      assert.equal(preset.shaping.edgeFlatten, 0)
+    }
+
+    // Ski slopes are off by default and every starter preset starts with the
+    // same default ski settings and no manual hubs.
+    for (const key of Object.keys(DEFAULT_SKI) as Array<keyof typeof DEFAULT_SKI>) {
+      assert.deepEqual(DEFAULT_SHAPING[key], DEFAULT_SKI[key])
+      for (const preset of TERRAIN_PRESETS) {
+        assert.deepEqual(preset.shaping[key], DEFAULT_SKI[key])
+      }
+    }
+    assert.deepEqual(DEFAULT_SHAPING.skiManualHubs, [])
+    assert.equal(
+      findMatchingPresetId({ ...DEFAULT_SHAPING, skiManualHubs: [] }),
+      'sharp-alpine',
+    )
+
+    const skiEdits: Partial<ShapingParams>[] = [
+      { skiSlopesEnabled: true },
+      { skiHubMode: 'auto' },
+      { skiHubMode: 'manual' },
+      { skiMountainScale: 0.9 },
+      { skiRunWidth: 0.03 },
+      { skiBaseSteepness: 1.5 },
+      { skiSteepnessVariation: 0.2 },
+      { skiWinding: 0.9 },
+      { skiCarveDepth: 0.9 },
+      { skiShowOverlay: false },
+      { skiManualHubs: [{ id: 'top-1', kind: 'top', x: 0.5, y: 0.2 }] },
+    ]
+    for (const edit of skiEdits) {
+      assert.equal(findMatchingPresetId({ ...DEFAULT_SHAPING, ...edit }), null)
+    }
+  })
+
+  it('maps ski slope settings into TerrainParams with independent manual hubs', () => {
+    const manualHubs: SkiManualHub[] = [
+      { id: 'peak', kind: 'top', x: 0.42, y: 0.18 },
+      { id: 'valley', kind: 'bottom', x: 0.58, y: 0.82 },
+    ]
+    const shaping: ShapingParams = {
+      ...DEFAULT_SHAPING,
+      skiSlopesEnabled: true,
+      skiHubMode: 'manual',
+      skiMountainScale: 0.75,
+      skiRunWidth: 0.031,
+      skiBaseSteepness: 1.6,
+      skiSteepnessVariation: 0.4,
+      skiWinding: 0.8,
+      skiCarveDepth: 0.7,
+      skiShowOverlay: false,
+      skiManualHubs: manualHubs,
+    }
+    const built = buildTerrainParams(shaping, 257, 'ski-seed')
+    assert.equal(built.skiSlopesEnabled, true)
+    assert.equal(built.skiHubMode, 'manual')
+    assert.equal(built.skiMountainScale, 0.75)
+    assert.equal(built.skiRunWidth, 0.031)
+    assert.equal(built.skiBaseSteepness, 1.6)
+    assert.equal(built.skiSteepnessVariation, 0.4)
+    assert.equal(built.skiWinding, 0.8)
+    assert.equal(built.skiCarveDepth, 0.7)
+    assert.equal(built.skiShowOverlay, false)
+    assert.deepEqual(built.skiManualHubs, manualHubs)
+    assert.notEqual(built.skiManualHubs, manualHubs)
+    assert.notEqual(built.skiManualHubs[0], manualHubs[0])
+    assert.notEqual(built.skiManualHubs[1], manualHubs[1])
   })
 
   it('includes a Central Island Peak preset that enables island mode', () => {
@@ -80,6 +174,15 @@ describe('terrain presets and parameter building', () => {
     assert.ok(fractured.shaping.breakOffStrength > DEFAULT_FRACTURE.breakOffStrength)
     assert.ok(fractured.shaping.cliffSteepness > DEFAULT_FRACTURE.cliffSteepness)
     assert.ok(fractured.shaping.breakOffScale >= 0.5 && fractured.shaping.breakOffScale <= 16)
+    assert.ok(fractured.shaping.erosionIterations > DEFAULT_EROSION.erosionIterations)
+
+    // Erosion stays off for every other starter preset.
+    assert.deepEqual(
+      TERRAIN_PRESETS.filter((preset) => preset.shaping.erosionIterations > 0).map(
+        (preset) => preset.id,
+      ),
+      ['fractured-island-crags'],
+    )
 
     const built = buildTerrainParams({ ...fractured.shaping }, 65, 1234)
     assert.equal(built.coastDetail, fractured.shaping.coastDetail)
@@ -88,6 +191,9 @@ describe('terrain presets and parameter building', () => {
     assert.equal(built.breakOffStrength, fractured.shaping.breakOffStrength)
     assert.equal(built.breakOffScale, fractured.shaping.breakOffScale)
     assert.equal(built.cliffSteepness, fractured.shaping.cliffSteepness)
+    assert.equal(built.erosionIterations, fractured.shaping.erosionIterations)
+    assert.equal(built.erosionTalus, fractured.shaping.erosionTalus)
+    assert.equal(built.erosionStrength, fractured.shaping.erosionStrength)
 
     const map = generateHeightmap(built)
     const border = Math.fround(built.islandBorderHeight)
@@ -119,6 +225,17 @@ describe('terrain presets and parameter building', () => {
     assert.equal(enabled.breakOffStrength, DEFAULT_FRACTURE.breakOffStrength)
     assert.equal(enabled.breakOffScale, DEFAULT_FRACTURE.breakOffScale)
     assert.equal(enabled.cliffSteepness, DEFAULT_FRACTURE.cliffSteepness)
+    assert.equal(enabled.erosionIterations, DEFAULT_EROSION.erosionIterations)
+    assert.equal(enabled.erosionTalus, DEFAULT_EROSION.erosionTalus)
+    assert.equal(enabled.erosionStrength, DEFAULT_EROSION.erosionStrength)
+    assert.equal(enabled.edgeFlatten, 0)
+
+    const edgeFlattened = buildTerrainParams(
+      { ...stepped.shaping, edgeFlatten: 0.65 },
+      1025,
+      1234,
+    )
+    assert.equal(edgeFlattened.edgeFlatten, 0.65)
 
     const disabled = buildTerrainParams(
       { ...stepped.shaping, terraceEnabled: false },

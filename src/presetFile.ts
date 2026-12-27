@@ -1,0 +1,682 @@
+import type { PreviewMode } from './engine/renderPreview.ts'
+import {
+  DEFAULT_TERRAIN_HEIGHT_SCALE,
+  MAX_TERRAIN_HEIGHT_SCALE,
+  MIN_TERRAIN_HEIGHT_SCALE,
+} from './engine/renderPreview3d.ts'
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  DEFAULT_RESOLUTION,
+  DEFAULT_SEED_INPUT,
+  DEFAULT_SHAPING,
+} from './presets.ts'
+import type { ExportSettings, ShapingParams } from './presets.ts'
+import { SUPPORTED_RESOLUTIONS } from './types/terrain.ts'
+import type { SkiManualHub, StandardResolution } from './types/terrain.ts'
+
+/** Marker stored in exported preset files so unrelated JSON is rejected. */
+export const PRESET_FILE_FORMAT = 'strata-preset'
+/** Current preset file schema version. */
+export const PRESET_FILE_VERSION = 1
+
+export interface PresetPreviewSettings {
+  kind: '2d' | '3d'
+  mode: PreviewMode
+  terrainHeightScale: number
+}
+
+/**
+ * Everything needed to restore the app's terrain setup from a preset file.
+ * Preview settings are included for convenience but never affect generation.
+ */
+export interface PresetFileState {
+  resolution: StandardResolution
+  seedInput: string
+  shaping: ShapingParams
+  exportSettings: ExportSettings
+  preview: PresetPreviewSettings
+}
+
+/** On-disk JSON shape. `seed` stores the raw seed input text. */
+export interface PresetFileDocument {
+  format: typeof PRESET_FILE_FORMAT
+  version: typeof PRESET_FILE_VERSION
+  resolution: StandardResolution
+  seed: string
+  shaping: ShapingParams
+  exportSettings: ExportSettings
+  preview: PresetPreviewSettings
+}
+
+export interface PresetImportResult {
+  state: PresetFileState
+  /**
+   * Field paths that were missing or invalid and fell back to defaults.
+   * Empty when the document round-trips cleanly.
+   */
+  issues: string[]
+}
+
+export const DEFAULT_PRESET_PREVIEW: Readonly<PresetPreviewSettings> = {
+  kind: '2d',
+  mode: 'hillshade',
+  terrainHeightScale: DEFAULT_TERRAIN_HEIGHT_SCALE,
+}
+
+type JsonRecord = Record<string, unknown>
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function cloneShaping(shaping: ShapingParams): ShapingParams {
+  return {
+    ...shaping,
+    skiManualHubs: shaping.skiManualHubs.map((hub) => ({ ...hub })),
+  }
+}
+
+export function createDefaultPresetFileState(): PresetFileState {
+  return {
+    resolution: DEFAULT_RESOLUTION,
+    seedInput: DEFAULT_SEED_INPUT,
+    shaping: cloneShaping(DEFAULT_SHAPING),
+    exportSettings: { ...DEFAULT_EXPORT_SETTINGS },
+    preview: { ...DEFAULT_PRESET_PREVIEW },
+  }
+}
+
+/** Build the JSON document for the current app state. */
+export function createPresetDocument(state: PresetFileState): PresetFileDocument {
+  return {
+    format: PRESET_FILE_FORMAT,
+    version: PRESET_FILE_VERSION,
+    resolution: state.resolution,
+    seed: state.seedInput,
+    shaping: cloneShaping(state.shaping),
+    exportSettings: { ...state.exportSettings },
+    preview: { ...state.preview },
+  }
+}
+
+/** Pretty-printed JSON with a trailing newline. */
+export function serializePresetJson(state: PresetFileState): string {
+  return `${JSON.stringify(createPresetDocument(state), null, 2)}\n`
+}
+
+function readNumber(
+  source: JsonRecord,
+  key: string,
+  fallback: number,
+  min: number,
+  max: number,
+  path: string,
+  issues: string[],
+  integer = false,
+): number {
+  const value = source[key]
+  if (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    (!integer || Number.isInteger(value)) &&
+    value >= min &&
+    value <= max
+  ) {
+    return value
+  }
+  issues.push(path)
+  return fallback
+}
+
+function readBoolean(
+  source: JsonRecord,
+  key: string,
+  fallback: boolean,
+  path: string,
+  issues: string[],
+): boolean {
+  const value = source[key]
+  if (typeof value === 'boolean') {
+    return value
+  }
+  issues.push(path)
+  return fallback
+}
+
+function readEnum<T extends string>(
+  source: JsonRecord,
+  key: string,
+  allowed: readonly T[],
+  fallback: T,
+  path: string,
+  issues: string[],
+): T {
+  const value = source[key]
+  if (typeof value === 'string' && (allowed as readonly string[]).includes(value)) {
+    return value as T
+  }
+  issues.push(path)
+  return fallback
+}
+
+function readSeed(source: JsonRecord, fallback: string, issues: string[]): string {
+  const value = source.seed ?? source.seedInput
+  if (typeof value === 'string') {
+    return value
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value)
+  }
+  issues.push('seed')
+  return fallback
+}
+
+const BYTE_ORDERS = ['little', 'big'] as const
+const PREVIEW_KINDS = ['2d', '3d'] as const
+const PREVIEW_MODES = ['hillshade', 'grayscale'] as const
+const SKI_HUB_MODES = ['auto', 'manual', 'hybrid'] as const
+
+function parseManualHubs(
+  source: JsonRecord,
+  fallback: readonly SkiManualHub[],
+  path: string,
+  issues: string[],
+): SkiManualHub[] {
+  const value = source.skiManualHubs
+  if (value === undefined || !Array.isArray(value)) {
+    issues.push(path)
+    return fallback.map((hub) => ({ ...hub }))
+  }
+
+  const hubs: SkiManualHub[] = []
+  for (let i = 0; i < value.length; i++) {
+    const entry: unknown = value[i]
+    const entryPath = `${path}[${i}]`
+    if (!isRecord(entry)) {
+      issues.push(entryPath)
+      continue
+    }
+    const { id, kind, x, y } = entry
+    if (
+      typeof id !== 'string' ||
+      id.trim() === '' ||
+      (kind !== 'top' && kind !== 'bottom') ||
+      typeof x !== 'number' ||
+      !Number.isFinite(x) ||
+      x < 0 ||
+      x > 1 ||
+      typeof y !== 'number' ||
+      !Number.isFinite(y) ||
+      y < 0 ||
+      y > 1
+    ) {
+      issues.push(entryPath)
+      continue
+    }
+    hubs.push({ id, kind, x, y })
+  }
+  return hubs
+}
+
+function parseShaping(raw: unknown, issues: string[]): ShapingParams {
+  const defaults: ShapingParams = cloneShaping(DEFAULT_SHAPING)
+  if (raw === undefined) {
+    issues.push('shaping')
+    return defaults
+  }
+  if (!isRecord(raw)) {
+    issues.push('shaping')
+    return defaults
+  }
+
+  return {
+    scale: readNumber(raw, 'scale', defaults.scale, 1, 8, 'shaping.scale', issues),
+    octaves: readNumber(raw, 'octaves', defaults.octaves, 1, 8, 'shaping.octaves', issues, true),
+    lacunarity: readNumber(
+      raw,
+      'lacunarity',
+      defaults.lacunarity,
+      Number.MIN_VALUE,
+      Number.MAX_VALUE,
+      'shaping.lacunarity',
+      issues,
+    ),
+    gain: readNumber(raw, 'gain', defaults.gain, 0, 1, 'shaping.gain', issues),
+    ridgeSharpness: readNumber(
+      raw,
+      'ridgeSharpness',
+      defaults.ridgeSharpness,
+      0,
+      1,
+      'shaping.ridgeSharpness',
+      issues,
+    ),
+    warpStrength: readNumber(
+      raw,
+      'warpStrength',
+      defaults.warpStrength,
+      0,
+      0.6,
+      'shaping.warpStrength',
+      issues,
+    ),
+    warpScale: readNumber(
+      raw,
+      'warpScale',
+      defaults.warpScale,
+      0.5,
+      6,
+      'shaping.warpScale',
+      issues,
+    ),
+    valleyFloor: readNumber(
+      raw,
+      'valleyFloor',
+      defaults.valleyFloor,
+      0,
+      0.5,
+      'shaping.valleyFloor',
+      issues,
+    ),
+    terraceEnabled: readBoolean(
+      raw,
+      'terraceEnabled',
+      defaults.terraceEnabled,
+      'shaping.terraceEnabled',
+      issues,
+    ),
+    terraceSteps: readNumber(
+      raw,
+      'terraceSteps',
+      defaults.terraceSteps,
+      2,
+      16,
+      'shaping.terraceSteps',
+      issues,
+      true,
+    ),
+    terraceStrength: readNumber(
+      raw,
+      'terraceStrength',
+      defaults.terraceStrength,
+      0,
+      1,
+      'shaping.terraceStrength',
+      issues,
+    ),
+    islandMode: readBoolean(
+      raw,
+      'islandMode',
+      defaults.islandMode,
+      'shaping.islandMode',
+      issues,
+    ),
+    islandBorderHeight: readNumber(
+      raw,
+      'islandBorderHeight',
+      defaults.islandBorderHeight,
+      0,
+      1,
+      'shaping.islandBorderHeight',
+      issues,
+    ),
+    islandRadius: readNumber(
+      raw,
+      'islandRadius',
+      defaults.islandRadius,
+      0.1,
+      1,
+      'shaping.islandRadius',
+      issues,
+    ),
+    islandFalloff: readNumber(
+      raw,
+      'islandFalloff',
+      defaults.islandFalloff,
+      0.1,
+      5,
+      'shaping.islandFalloff',
+      issues,
+    ),
+    islandNoiseWarp: readNumber(
+      raw,
+      'islandNoiseWarp',
+      defaults.islandNoiseWarp,
+      0,
+      0.5,
+      'shaping.islandNoiseWarp',
+      issues,
+    ),
+    coastDetail: readNumber(
+      raw,
+      'coastDetail',
+      defaults.coastDetail,
+      0,
+      1,
+      'shaping.coastDetail',
+      issues,
+    ),
+    coastJaggedness: readNumber(
+      raw,
+      'coastJaggedness',
+      defaults.coastJaggedness,
+      0,
+      1,
+      'shaping.coastJaggedness',
+      issues,
+    ),
+    coastalShelfWidth: readNumber(
+      raw,
+      'coastalShelfWidth',
+      defaults.coastalShelfWidth,
+      0,
+      0.5,
+      'shaping.coastalShelfWidth',
+      issues,
+    ),
+    breakOffStrength: readNumber(
+      raw,
+      'breakOffStrength',
+      defaults.breakOffStrength,
+      0,
+      1,
+      'shaping.breakOffStrength',
+      issues,
+    ),
+    breakOffScale: readNumber(
+      raw,
+      'breakOffScale',
+      defaults.breakOffScale,
+      0.5,
+      16,
+      'shaping.breakOffScale',
+      issues,
+    ),
+    cliffSteepness: readNumber(
+      raw,
+      'cliffSteepness',
+      defaults.cliffSteepness,
+      0,
+      1,
+      'shaping.cliffSteepness',
+      issues,
+    ),
+    erosionIterations: readNumber(
+      raw,
+      'erosionIterations',
+      defaults.erosionIterations,
+      0,
+      40,
+      'shaping.erosionIterations',
+      issues,
+      true,
+    ),
+    erosionTalus: readNumber(
+      raw,
+      'erosionTalus',
+      defaults.erosionTalus,
+      0.0005,
+      0.02,
+      'shaping.erosionTalus',
+      issues,
+    ),
+    erosionStrength: readNumber(
+      raw,
+      'erosionStrength',
+      defaults.erosionStrength,
+      0,
+      1,
+      'shaping.erosionStrength',
+      issues,
+    ),
+    edgeFlatten: readNumber(
+      raw,
+      'edgeFlatten',
+      defaults.edgeFlatten,
+      0,
+      1,
+      'shaping.edgeFlatten',
+      issues,
+    ),
+    skiSlopesEnabled: readBoolean(
+      raw,
+      'skiSlopesEnabled',
+      defaults.skiSlopesEnabled,
+      'shaping.skiSlopesEnabled',
+      issues,
+    ),
+    skiHubMode: readEnum(
+      raw,
+      'skiHubMode',
+      SKI_HUB_MODES,
+      defaults.skiHubMode,
+      'shaping.skiHubMode',
+      issues,
+    ),
+    skiMountainScale: readNumber(
+      raw,
+      'skiMountainScale',
+      defaults.skiMountainScale,
+      0,
+      1,
+      'shaping.skiMountainScale',
+      issues,
+    ),
+    skiRunWidth: readNumber(
+      raw,
+      'skiRunWidth',
+      defaults.skiRunWidth,
+      0.005,
+      0.06,
+      'shaping.skiRunWidth',
+      issues,
+    ),
+    skiBaseSteepness: readNumber(
+      raw,
+      'skiBaseSteepness',
+      defaults.skiBaseSteepness,
+      0.1,
+      2.5,
+      'shaping.skiBaseSteepness',
+      issues,
+    ),
+    skiSteepnessVariation: readNumber(
+      raw,
+      'skiSteepnessVariation',
+      defaults.skiSteepnessVariation,
+      0,
+      1,
+      'shaping.skiSteepnessVariation',
+      issues,
+    ),
+    skiWinding: readNumber(
+      raw,
+      'skiWinding',
+      defaults.skiWinding,
+      0,
+      1,
+      'shaping.skiWinding',
+      issues,
+    ),
+    skiCarveDepth: readNumber(
+      raw,
+      'skiCarveDepth',
+      defaults.skiCarveDepth,
+      0,
+      1,
+      'shaping.skiCarveDepth',
+      issues,
+    ),
+    skiShowOverlay: readBoolean(
+      raw,
+      'skiShowOverlay',
+      defaults.skiShowOverlay,
+      'shaping.skiShowOverlay',
+      issues,
+    ),
+    skiManualHubs: parseManualHubs(
+      raw,
+      defaults.skiManualHubs,
+      'shaping.skiManualHubs',
+      issues,
+    ),
+  }
+}
+
+function parseExportSettings(raw: unknown, issues: string[]): ExportSettings {
+  const defaults: ExportSettings = { ...DEFAULT_EXPORT_SETTINGS }
+  if (raw === undefined) {
+    issues.push('exportSettings')
+    return defaults
+  }
+  if (!isRecord(raw)) {
+    issues.push('exportSettings')
+    return defaults
+  }
+
+  return {
+    byteOrder: readEnum(
+      raw,
+      'byteOrder',
+      BYTE_ORDERS,
+      defaults.byteOrder,
+      'exportSettings.byteOrder',
+      issues,
+    ),
+    flipY: readBoolean(raw, 'flipY', defaults.flipY, 'exportSettings.flipY', issues),
+  }
+}
+
+function parsePreviewSettings(raw: unknown, issues: string[]): PresetPreviewSettings {
+  const defaults: PresetPreviewSettings = { ...DEFAULT_PRESET_PREVIEW }
+  if (raw === undefined) {
+    issues.push('preview')
+    return defaults
+  }
+  if (!isRecord(raw)) {
+    issues.push('preview')
+    return defaults
+  }
+
+  return {
+    kind: readEnum(raw, 'kind', PREVIEW_KINDS, defaults.kind, 'preview.kind', issues),
+    mode: readEnum(raw, 'mode', PREVIEW_MODES, defaults.mode, 'preview.mode', issues),
+    terrainHeightScale: readNumber(
+      raw,
+      'terrainHeightScale',
+      defaults.terrainHeightScale,
+      MIN_TERRAIN_HEIGHT_SCALE,
+      MAX_TERRAIN_HEIGHT_SCALE,
+      'preview.terrainHeightScale',
+      issues,
+    ),
+  }
+}
+
+function parseResolution(raw: unknown, issues: string[]): StandardResolution {
+  if (
+    typeof raw === 'number' &&
+    (SUPPORTED_RESOLUTIONS as readonly number[]).includes(raw)
+  ) {
+    return raw as StandardResolution
+  }
+  issues.push('resolution')
+  return DEFAULT_RESOLUTION
+}
+
+/**
+ * Parse and validate a preset JSON string.
+ *
+ * Throws when the text is not JSON, is not an object, or explicitly names a
+ * different format/version. Within a recognised preset, every missing or
+ * invalid field falls back to its default and is reported in `issues` so the
+ * UI can still apply whatever was valid.
+ */
+export function parsePresetJson(text: string): PresetImportResult {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    throw new Error('Preset file is not valid JSON.')
+  }
+
+  if (!isRecord(raw)) {
+    throw new Error('Preset file must contain a JSON object.')
+  }
+  if (raw.format !== undefined && raw.format !== PRESET_FILE_FORMAT) {
+    throw new Error('This file is not a Strata preset.')
+  }
+  if (raw.version !== undefined && raw.version !== PRESET_FILE_VERSION) {
+    throw new Error(`Unsupported preset file version: ${String(raw.version)}.`)
+  }
+
+  const issues: string[] = []
+  const defaults = createDefaultPresetFileState()
+
+  const state: PresetFileState = {
+    resolution: parseResolution(raw.resolution, issues),
+    seedInput: readSeed(raw, defaults.seedInput, issues),
+    shaping: parseShaping(raw.shaping, issues),
+    exportSettings: parseExportSettings(raw.exportSettings, issues),
+    preview: parsePreviewSettings(raw.preview, issues),
+  }
+
+  return { state, issues }
+}
+
+/** Lowercase, filename-safe form of the seed text. */
+function sanitizeSeedForFileName(seedInput: string): string {
+  return seedInput
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[-._]+/, '')
+    .replace(/[-._]+$/, '')
+    .slice(0, 48)
+}
+
+/** Build a descriptive preset filename, e.g. `strata-preset_alpine-pass.json`. */
+export function createPresetFileName(seedInput: string): string {
+  const cleaned = sanitizeSeedForFileName(seedInput)
+  return cleaned ? `strata-preset_${cleaned}.json` : 'strata-preset.json'
+}
+
+export interface DownloadPresetOptions {
+  /** Optional seed text used in the filename; defaults to the state's seed input. */
+  seedInput?: string
+}
+
+/**
+ * Serialize and download the current settings as a JSON preset in the browser.
+ * Returns the filename used.
+ */
+export function downloadPresetJson(
+  state: PresetFileState,
+  options: DownloadPresetOptions = {},
+): string {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new Error('downloadPresetJson can only be used in a browser environment.')
+  }
+
+  const fileName = createPresetFileName(options.seedInput ?? state.seedInput)
+  const blob = new Blob([serializePresetJson(state)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+
+  anchor.href = url
+  anchor.download = fileName
+  anchor.rel = 'noopener'
+  anchor.style.display = 'none'
+  document.body.appendChild(anchor)
+
+  try {
+    anchor.click()
+  } finally {
+    anchor.remove()
+    // Give the browser time to start reading the Blob before releasing the URL.
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  return fileName
+}
