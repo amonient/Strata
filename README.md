@@ -9,7 +9,8 @@
 <p align="center">
   Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a deterministic terrain generator, Unity RAW export, live 2D and 3D previews, ski slopes, and Web Worker generation.
 </p>
-## Installation
+
+# Installation
 
 ### Prerequisites
 
