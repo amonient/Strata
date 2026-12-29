@@ -6,9 +6,14 @@ import type {
   StandardResolution,
   TerrainParams,
 } from './types/terrain.ts'
+import { DEFAULT_LOWEST_SUMMIT } from './engine/mountainLayout.ts'
+import { DEFAULT_WORLD_HEIGHT } from './engine/worldScale.ts'
 
 /** Shaping controls exposed in the UI. Serialization and inversion stay fixed. */
 export interface ShapingParams {
+  worldHeight: number
+  mountainSize: number
+  lowestSummit: number
   scale: number
   octaves: number
   lacunarity: number
@@ -37,14 +42,27 @@ export interface ShapingParams {
   edgeFlatten: number
   skiSlopesEnabled: boolean
   skiHubMode: SkiHubMode
-  skiMountainScale: number
+  skiEasyRuns: number
+  skiIntermediateRuns: number
+  skiHardRuns: number
   skiRunWidth: number
-  skiBaseSteepness: number
-  skiSteepnessVariation: number
-  skiWinding: number
-  skiCarveDepth: number
+  skiMinTurnRadius: number
+  skiMinGap: number
+  skiMaxSideTilt: number
+  skiMaxCutFill: number
+  skiMaxStep: number
+  skiSteepStep: number
+  skiNarrowRuns: boolean
+  softenMountains: boolean
   skiShowOverlay: boolean
   skiManualHubs: SkiManualHub[]
+}
+
+/** Default vertical scale; map width and depth follow from the resolution. */
+export const DEFAULT_WORLD: Readonly<Pick<ShapingParams, 'worldHeight' | 'mountainSize' | 'lowestSummit'>> = {
+  worldHeight: DEFAULT_WORLD_HEIGHT,
+  mountainSize: 0,
+  lowestSummit: DEFAULT_LOWEST_SUMMIT,
 }
 
 /** Default Island Mode values; presets start with island mode off. */
@@ -103,24 +121,36 @@ export const DEFAULT_SKI: Readonly<
     ShapingParams,
     | 'skiSlopesEnabled'
     | 'skiHubMode'
-    | 'skiMountainScale'
+    | 'skiEasyRuns'
+    | 'skiIntermediateRuns'
+    | 'skiHardRuns'
     | 'skiRunWidth'
-    | 'skiBaseSteepness'
-    | 'skiSteepnessVariation'
-    | 'skiWinding'
-    | 'skiCarveDepth'
+    | 'skiMinTurnRadius'
+    | 'skiMinGap'
+    | 'skiMaxSideTilt'
+    | 'skiMaxCutFill'
+    | 'skiMaxStep'
+    | 'skiSteepStep'
+    | 'skiNarrowRuns'
+    | 'softenMountains'
     | 'skiShowOverlay'
     | 'skiManualHubs'
   >
 > = {
   skiSlopesEnabled: false,
   skiHubMode: 'hybrid',
-  skiMountainScale: 0.5,
-  skiRunWidth: 0.018,
-  skiBaseSteepness: 1,
-  skiSteepnessVariation: 0.55,
-  skiWinding: 0.65,
-  skiCarveDepth: 0.55,
+  skiEasyRuns: 3,
+  skiIntermediateRuns: 4,
+  skiHardRuns: 3,
+  skiRunWidth: 45,
+  skiMinTurnRadius: 40,
+  skiMinGap: 40,
+  skiMaxSideTilt: 8,
+  skiMaxCutFill: 15,
+  skiMaxStep: 1,
+  skiSteepStep: 2,
+  skiNarrowRuns: true,
+  softenMountains: false,
   skiShowOverlay: true,
   skiManualHubs: [],
 }
@@ -150,6 +180,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
     name: 'Sharp Alpine Ridges',
     description: 'Crisp crests, tight ridgelines, light warping.',
     shaping: {
+      ...DEFAULT_WORLD,
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
@@ -175,6 +206,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
     name: 'Broad Rolling Peaks',
     description: 'Wide summits, gentle saddles, deeper valleys.',
     shaping: {
+      ...DEFAULT_WORLD,
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
@@ -200,6 +232,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
     name: 'Stepped Highland',
     description: 'Terraced plateaus with carved valleys.',
     shaping: {
+      ...DEFAULT_WORLD,
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
@@ -225,6 +258,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
     name: 'Central Island Peak',
     description: 'A single mountain mass ringed by flat lowland.',
     shaping: {
+      ...DEFAULT_WORLD,
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
@@ -255,6 +289,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
     name: 'Fractured Island & Crags',
     description: 'Jagged coastline, set-back cliffs, and broken crag ridges.',
     shaping: {
+      ...DEFAULT_WORLD,
       ...DEFAULT_ISLAND,
       ...DEFAULT_COAST,
       ...DEFAULT_FRACTURE,
@@ -285,6 +320,36 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       breakOffScale: 5.5,
       cliffSteepness: 0.75,
       erosionIterations: 8,
+    },
+  },
+  {
+    id: 'ski-resort',
+    name: 'Ski Resort',
+    description: 'Broad skiable flanks and ridges, about one summit every 4 km.',
+    shaping: {
+      ...DEFAULT_WORLD,
+      ...DEFAULT_ISLAND,
+      ...DEFAULT_COAST,
+      ...DEFAULT_FRACTURE,
+      ...DEFAULT_EROSION,
+      ...DEFAULT_EDGE,
+      ...DEFAULT_SKI,
+      skiSlopesEnabled: true,
+      skiManualHubs: [],
+      mountainSize: 4000,
+      scale: 1.3,
+      octaves: 5,
+      lacunarity: 2,
+      gain: 0.4,
+      ridgeSharpness: 0.2,
+      warpStrength: 0.12,
+      warpScale: 1.6,
+      valleyFloor: 0,
+      terraceEnabled: false,
+      terraceSteps: 8,
+      terraceStrength: 0.75,
+      breakOffStrength: 0,
+      cliffSteepness: 0,
     },
   },
 ]
@@ -325,6 +390,9 @@ export function buildTerrainParams(
   return {
     resolution,
     seed,
+    worldHeight: shaping.worldHeight,
+    mountainSize: shaping.mountainSize,
+    lowestSummit: shaping.lowestSummit,
     scale: shaping.scale,
     octaves: shaping.octaves,
     lacunarity: shaping.lacunarity,
@@ -353,12 +421,18 @@ export function buildTerrainParams(
     edgeFlatten: shaping.edgeFlatten,
     skiSlopesEnabled: shaping.skiSlopesEnabled,
     skiHubMode: shaping.skiHubMode,
-    skiMountainScale: shaping.skiMountainScale,
+    skiEasyRuns: shaping.skiEasyRuns,
+    skiIntermediateRuns: shaping.skiIntermediateRuns,
+    skiHardRuns: shaping.skiHardRuns,
     skiRunWidth: shaping.skiRunWidth,
-    skiBaseSteepness: shaping.skiBaseSteepness,
-    skiSteepnessVariation: shaping.skiSteepnessVariation,
-    skiWinding: shaping.skiWinding,
-    skiCarveDepth: shaping.skiCarveDepth,
+    skiMinTurnRadius: shaping.skiMinTurnRadius,
+    skiMinGap: shaping.skiMinGap,
+    skiMaxSideTilt: shaping.skiMaxSideTilt,
+    skiMaxCutFill: shaping.skiMaxCutFill,
+    skiMaxStep: shaping.skiMaxStep,
+    skiSteepStep: shaping.skiSteepStep,
+    skiNarrowRuns: shaping.skiNarrowRuns,
+    softenMountains: shaping.softenMountains,
     skiShowOverlay: shaping.skiShowOverlay,
     skiManualHubs: shaping.skiManualHubs.map((hub) => ({ ...hub })),
     byteOrder: exportSettings.byteOrder,
@@ -387,6 +461,9 @@ function sameManualHubs(a: readonly SkiManualHub[], b: readonly SkiManualHub[]):
 
 function sameShaping(a: ShapingParams, b: ShapingParams): boolean {
   return (
+    a.worldHeight === b.worldHeight &&
+    a.mountainSize === b.mountainSize &&
+    a.lowestSummit === b.lowestSummit &&
     a.scale === b.scale &&
     a.octaves === b.octaves &&
     a.lacunarity === b.lacunarity &&
@@ -415,12 +492,18 @@ function sameShaping(a: ShapingParams, b: ShapingParams): boolean {
     a.edgeFlatten === b.edgeFlatten &&
     a.skiSlopesEnabled === b.skiSlopesEnabled &&
     a.skiHubMode === b.skiHubMode &&
-    a.skiMountainScale === b.skiMountainScale &&
+    a.skiEasyRuns === b.skiEasyRuns &&
+    a.skiIntermediateRuns === b.skiIntermediateRuns &&
+    a.skiHardRuns === b.skiHardRuns &&
     a.skiRunWidth === b.skiRunWidth &&
-    a.skiBaseSteepness === b.skiBaseSteepness &&
-    a.skiSteepnessVariation === b.skiSteepnessVariation &&
-    a.skiWinding === b.skiWinding &&
-    a.skiCarveDepth === b.skiCarveDepth &&
+    a.skiMinTurnRadius === b.skiMinTurnRadius &&
+    a.skiMinGap === b.skiMinGap &&
+    a.skiMaxSideTilt === b.skiMaxSideTilt &&
+    a.skiMaxCutFill === b.skiMaxCutFill &&
+    a.skiMaxStep === b.skiMaxStep &&
+    a.skiSteepStep === b.skiSteepStep &&
+    a.skiNarrowRuns === b.skiNarrowRuns &&
+    a.softenMountains === b.softenMountains &&
     a.skiShowOverlay === b.skiShowOverlay &&
     sameManualHubs(a.skiManualHubs, b.skiManualHubs)
   )

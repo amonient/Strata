@@ -15,7 +15,9 @@ workerScope.onmessage = (event) => {
   const { id, params } = event.data
 
   try {
-    const heightmap = generateHeightmap(params)
+    const heightmap = generateHeightmap(params, (done, total) => {
+      workerScope.postMessage({ id, progress: { done, total } })
+    })
     const response: GenerateHeightmapResponse = { id, ok: true, heightmap }
 
     // Transfer the buffer instead of copying ~67 MB at 4097x4097.

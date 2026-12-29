@@ -1,3 +1,12 @@
+import {
+  MAX_LOWEST_SUMMIT,
+  MAX_MOUNTAIN_SIZE,
+  MIN_LOWEST_SUMMIT,
+  MIN_MOUNTAIN_SIZE,
+} from './engine/mountainLayout.ts'
+import { countRequestedRuns } from './engine/generateSkiSlopes.ts'
+import { MAX_TOTAL_RUNS, SKI_RANGES } from './engine/skiRules.ts'
+import { MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './engine/worldScale.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
 import {
   DEFAULT_TERRAIN_HEIGHT_SCALE,
@@ -128,6 +137,90 @@ function readNumber(
   return fallback
 }
 
+/** `mountainSize` is 0 (off) or a size in metres; files from before it existed mean off. */
+function readMountainSize(source: JsonRecord, fallback: number, issues: string[]): number {
+  if (source.mountainSize === undefined || source.mountainSize === 0) {
+    return 0
+  }
+  return readNumber(
+    source,
+    'mountainSize',
+    fallback,
+    MIN_MOUNTAIN_SIZE,
+    MAX_MOUNTAIN_SIZE,
+    'shaping.mountainSize',
+    issues,
+  )
+}
+
+/** Files from before the summit range could be set mean the default. */
+function readLowestSummit(source: JsonRecord, fallback: number, issues: string[]): number {
+  if (source.lowestSummit === undefined) {
+    return fallback
+  }
+  return readNumber(
+    source,
+    'lowestSummit',
+    fallback,
+    MIN_LOWEST_SUMMIT,
+    MAX_LOWEST_SUMMIT,
+    'shaping.lowestSummit',
+    issues,
+  )
+}
+
+type SkiNumbers = Pick<ShapingParams, keyof typeof SKI_RANGES>
+
+/** Files from before a ski setting existed get its default without a warning. */
+function readSkiNumbers(raw: JsonRecord, defaults: ShapingParams, issues: string[]): SkiNumbers {
+  const read = (key: keyof SkiNumbers, integer = false) =>
+    raw[key] === undefined
+      ? defaults[key]
+      : readNumber(
+          raw,
+          key,
+          defaults[key],
+          SKI_RANGES[key][0],
+          SKI_RANGES[key][1],
+          `shaping.${key}`,
+          issues,
+          integer,
+        )
+  const counts = {
+    skiEasyRuns: read('skiEasyRuns', true),
+    skiIntermediateRuns: read('skiIntermediateRuns', true),
+    skiHardRuns: read('skiHardRuns', true),
+  }
+  const total = countRequestedRuns(counts)
+  if (total < 1 || total > MAX_TOTAL_RUNS) {
+    issues.push('shaping.skiEasyRuns', 'shaping.skiIntermediateRuns', 'shaping.skiHardRuns')
+    counts.skiEasyRuns = defaults.skiEasyRuns
+    counts.skiIntermediateRuns = defaults.skiIntermediateRuns
+    counts.skiHardRuns = defaults.skiHardRuns
+  }
+  return {
+    ...counts,
+    skiRunWidth: read('skiRunWidth'),
+    skiMinTurnRadius: read('skiMinTurnRadius'),
+    skiMinGap: read('skiMinGap'),
+    skiMaxSideTilt: read('skiMaxSideTilt'),
+    skiMaxCutFill: read('skiMaxCutFill'),
+    skiMaxStep: read('skiMaxStep'),
+    skiSteepStep: read('skiSteepStep'),
+  }
+}
+
+type SkiSwitches = Pick<ShapingParams, 'skiNarrowRuns' | 'softenMountains'>
+
+/** Like `readSkiNumbers`, for settings that are on or off. */
+function readSkiSwitches(raw: JsonRecord, defaults: ShapingParams, issues: string[]): SkiSwitches {
+  const read = (key: keyof SkiSwitches) =>
+    raw[key] === undefined
+      ? defaults[key]
+      : readBoolean(raw, key, defaults[key], `shaping.${key}`, issues)
+  return { skiNarrowRuns: read('skiNarrowRuns'), softenMountains: read('softenMountains') }
+}
+
 function readBoolean(
   source: JsonRecord,
   key: string,
@@ -230,6 +323,19 @@ function parseShaping(raw: unknown, issues: string[]): ShapingParams {
   }
 
   return {
+    // Older files also store worldWidth / worldDepth; both are ignored because
+    // the map size follows from the resolution.
+    worldHeight: readNumber(
+      raw,
+      'worldHeight',
+      defaults.worldHeight,
+      MIN_WORLD_HEIGHT,
+      MAX_WORLD_HEIGHT,
+      'shaping.worldHeight',
+      issues,
+    ),
+    mountainSize: readMountainSize(raw, defaults.mountainSize, issues),
+    lowestSummit: readLowestSummit(raw, defaults.lowestSummit, issues),
     scale: readNumber(raw, 'scale', defaults.scale, 1, 8, 'shaping.scale', issues),
     octaves: readNumber(raw, 'octaves', defaults.octaves, 1, 8, 'shaping.octaves', issues, true),
     lacunarity: readNumber(
@@ -453,60 +559,8 @@ function parseShaping(raw: unknown, issues: string[]): ShapingParams {
       'shaping.skiHubMode',
       issues,
     ),
-    skiMountainScale: readNumber(
-      raw,
-      'skiMountainScale',
-      defaults.skiMountainScale,
-      0,
-      1,
-      'shaping.skiMountainScale',
-      issues,
-    ),
-    skiRunWidth: readNumber(
-      raw,
-      'skiRunWidth',
-      defaults.skiRunWidth,
-      0.005,
-      0.06,
-      'shaping.skiRunWidth',
-      issues,
-    ),
-    skiBaseSteepness: readNumber(
-      raw,
-      'skiBaseSteepness',
-      defaults.skiBaseSteepness,
-      0.1,
-      2.5,
-      'shaping.skiBaseSteepness',
-      issues,
-    ),
-    skiSteepnessVariation: readNumber(
-      raw,
-      'skiSteepnessVariation',
-      defaults.skiSteepnessVariation,
-      0,
-      1,
-      'shaping.skiSteepnessVariation',
-      issues,
-    ),
-    skiWinding: readNumber(
-      raw,
-      'skiWinding',
-      defaults.skiWinding,
-      0,
-      1,
-      'shaping.skiWinding',
-      issues,
-    ),
-    skiCarveDepth: readNumber(
-      raw,
-      'skiCarveDepth',
-      defaults.skiCarveDepth,
-      0,
-      1,
-      'shaping.skiCarveDepth',
-      issues,
-    ),
+    ...readSkiNumbers(raw, defaults, issues),
+    ...readSkiSwitches(raw, defaults, issues),
     skiShowOverlay: readBoolean(
       raw,
       'skiShowOverlay',

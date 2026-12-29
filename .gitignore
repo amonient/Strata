@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local notes and scratch files
+/tmp-*
+/SKI_PROMPTS*.md

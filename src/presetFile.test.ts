@@ -11,12 +11,14 @@ import {
   PRESET_FILE_VERSION,
   serializePresetJson,
 } from './presetFile.ts'
+import { SKI_RANGES } from './engine/skiRules.ts'
 import type { PresetFileState } from './presetFile.ts'
 import {
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_RESOLUTION,
   DEFAULT_SEED_INPUT,
   DEFAULT_SHAPING,
+  DEFAULT_SKI,
   TERRAIN_PRESETS,
 } from './presets.ts'
 
@@ -29,17 +31,24 @@ function sampleState(): PresetFileState {
     seedInput: '  Alpine Pass #7  ',
     shaping: {
       ...fractured.shaping,
+      lowestSummit: 0.42,
       edgeFlatten: 0.65,
       terraceEnabled: true,
       erosionIterations: 12,
       skiSlopesEnabled: true,
       skiHubMode: 'manual',
-      skiMountainScale: 0.8,
-      skiRunWidth: 0.032,
-      skiBaseSteepness: 1.75,
-      skiSteepnessVariation: 0.4,
-      skiWinding: 0.85,
-      skiCarveDepth: 0.7,
+      skiEasyRuns: 2,
+      skiIntermediateRuns: 5,
+      skiHardRuns: 1,
+      skiRunWidth: 38,
+      skiMinTurnRadius: 60,
+      skiMinGap: 55,
+      skiMaxSideTilt: 6,
+      skiMaxCutFill: 12,
+      skiMaxStep: 0.8,
+      skiSteepStep: 1.4,
+      skiNarrowRuns: false,
+      softenMountains: true,
       skiShowOverlay: false,
       skiManualHubs: [
         { id: 'summit-1', kind: 'top', x: 0.42, y: 0.18 },
@@ -185,12 +194,18 @@ describe('preset file parsing and validation', () => {
         shaping: {
           skiSlopesEnabled: 'yes',
           skiHubMode: 'custom',
-          skiMountainScale: 1.5,
+          skiEasyRuns: 2.5,
+          skiIntermediateRuns: -1,
+          skiHardRuns: 101,
           skiRunWidth: 0.001,
-          skiBaseSteepness: 3,
-          skiSteepnessVariation: -0.2,
-          skiWinding: 1.2,
-          skiCarveDepth: -1,
+          skiMinTurnRadius: 10,
+          skiMinGap: 500,
+          skiMaxSideTilt: 1,
+          skiMaxCutFill: "15",
+          skiMaxStep: 0,
+          skiSteepStep: 2.5,
+          skiNarrowRuns: 'no',
+          softenMountains: 1,
           skiShowOverlay: 1,
           skiManualHubs: [
             { id: 'ok-top', kind: 'top', x: 0.25, y: 0.2 },
@@ -208,15 +223,18 @@ describe('preset file parsing and validation', () => {
 
     assert.equal(parsed.state.shaping.skiSlopesEnabled, DEFAULT_SHAPING.skiSlopesEnabled)
     assert.equal(parsed.state.shaping.skiHubMode, DEFAULT_SHAPING.skiHubMode)
-    assert.equal(parsed.state.shaping.skiMountainScale, DEFAULT_SHAPING.skiMountainScale)
+    assert.equal(parsed.state.shaping.skiEasyRuns, DEFAULT_SHAPING.skiEasyRuns)
+    assert.equal(parsed.state.shaping.skiIntermediateRuns, DEFAULT_SHAPING.skiIntermediateRuns)
+    assert.equal(parsed.state.shaping.skiHardRuns, DEFAULT_SHAPING.skiHardRuns)
     assert.equal(parsed.state.shaping.skiRunWidth, DEFAULT_SHAPING.skiRunWidth)
-    assert.equal(parsed.state.shaping.skiBaseSteepness, DEFAULT_SHAPING.skiBaseSteepness)
-    assert.equal(
-      parsed.state.shaping.skiSteepnessVariation,
-      DEFAULT_SHAPING.skiSteepnessVariation,
-    )
-    assert.equal(parsed.state.shaping.skiWinding, DEFAULT_SHAPING.skiWinding)
-    assert.equal(parsed.state.shaping.skiCarveDepth, DEFAULT_SHAPING.skiCarveDepth)
+    assert.equal(parsed.state.shaping.skiMinTurnRadius, DEFAULT_SHAPING.skiMinTurnRadius)
+    assert.equal(parsed.state.shaping.skiMinGap, DEFAULT_SHAPING.skiMinGap)
+    assert.equal(parsed.state.shaping.skiMaxSideTilt, DEFAULT_SHAPING.skiMaxSideTilt)
+    assert.equal(parsed.state.shaping.skiMaxCutFill, DEFAULT_SHAPING.skiMaxCutFill)
+    assert.equal(parsed.state.shaping.skiMaxStep, DEFAULT_SHAPING.skiMaxStep)
+    assert.equal(parsed.state.shaping.skiSteepStep, DEFAULT_SHAPING.skiSteepStep)
+    assert.equal(parsed.state.shaping.skiNarrowRuns, DEFAULT_SHAPING.skiNarrowRuns)
+    assert.equal(parsed.state.shaping.softenMountains, DEFAULT_SHAPING.softenMountains)
     assert.equal(parsed.state.shaping.skiShowOverlay, DEFAULT_SHAPING.skiShowOverlay)
     assert.deepEqual(parsed.state.shaping.skiManualHubs, [
       { id: 'ok-top', kind: 'top', x: 0.25, y: 0.2 },
@@ -227,12 +245,18 @@ describe('preset file parsing and validation', () => {
     for (const path of [
       'shaping.skiSlopesEnabled',
       'shaping.skiHubMode',
-      'shaping.skiMountainScale',
+      'shaping.skiEasyRuns',
+      'shaping.skiIntermediateRuns',
+      'shaping.skiHardRuns',
       'shaping.skiRunWidth',
-      'shaping.skiBaseSteepness',
-      'shaping.skiSteepnessVariation',
-      'shaping.skiWinding',
-      'shaping.skiCarveDepth',
+      'shaping.skiMinTurnRadius',
+      'shaping.skiMinGap',
+      'shaping.skiMaxSideTilt',
+      'shaping.skiMaxCutFill',
+      'shaping.skiMaxStep',
+      'shaping.skiSteepStep',
+      'shaping.skiNarrowRuns',
+      'shaping.softenMountains',
       'shaping.skiShowOverlay',
       'shaping.skiManualHubs[1]',
       'shaping.skiManualHubs[2]',
@@ -252,6 +276,20 @@ describe('preset file parsing and validation', () => {
     assert.ok(nonArray.issues.includes('shaping.skiManualHubs'))
   })
 
+  it('gives settings an older file does not know their default without an issue', () => {
+    const document = createPresetDocument(sampleState())
+    const old: Record<string, unknown> = { ...document.shaping }
+    for (const key of ['lowestSummit', 'skiSteepStep', 'skiNarrowRuns', 'softenMountains']) {
+      delete old[key]
+    }
+    const { state, issues } = parsePresetJson(JSON.stringify({ ...document, shaping: old }))
+    assert.deepEqual(issues, [])
+    assert.equal(state.shaping.lowestSummit, 0.85)
+    assert.equal(state.shaping.skiSteepStep, 2)
+    assert.equal(state.shaping.skiNarrowRuns, true)
+    assert.equal(state.shaping.softenMountains, false)
+  })
+
   it('falls back cleanly for unsupported resolutions, wrong types, and missing groups', () => {
     const parsed = parsePresetJson(
       JSON.stringify({
@@ -259,6 +297,7 @@ describe('preset file parsing and validation', () => {
         seed: { value: 'nope' },
         shaping: {
           scale: 'big',
+          lowestSummit: 0.2,
           lacunarity: 0,
           warpScale: Number.MAX_SAFE_INTEGER,
           valleyFloor: 0.9,
@@ -286,6 +325,8 @@ describe('preset file parsing and validation', () => {
     assert.equal(parsed.state.preview.kind, DEFAULT_PRESET_PREVIEW.kind)
     assert.equal(parsed.state.preview.mode, 'grayscale')
     assert.equal(parsed.state.preview.terrainHeightScale, DEFAULT_PRESET_PREVIEW.terrainHeightScale)
+    assert.equal(parsed.state.shaping.lowestSummit, 0.85)
+    assert.ok(parsed.issues.includes('shaping.lowestSummit'))
     assert.ok(parsed.issues.includes('shaping.edgeFlatten'))
     assert.ok(parsed.issues.includes('preview.kind'))
     assert.ok(parsed.issues.includes('preview.terrainHeightScale'))
@@ -297,10 +338,160 @@ describe('preset file parsing and validation', () => {
     assert.ok(empty.issues.includes('resolution'))
   })
 
+  it('loads older files, ignoring their stored map width and depth', () => {
+    const document = createPresetDocument(sampleState())
+    const old: Record<string, unknown> = {
+      ...document.shaping,
+      worldWidth: 9000,
+      worldDepth: 'not even a number',
+      worldHeight: 800,
+    }
+    delete old.mountainSize
+    const parsed = parsePresetJson(JSON.stringify({ ...document, shaping: old }))
+    assert.deepEqual(parsed.issues, [])
+    assert.deepEqual(parsed.state.shaping, {
+      ...sampleState().shaping,
+      worldHeight: 800,
+      mountainSize: 0,
+    })
+    assert.equal('worldWidth' in parsed.state.shaping, false)
+    assert.equal('worldDepth' in parsed.state.shaping, false)
+  })
+
+  it('loads a file saved before the ski rework', () => {
+    // Written by the version before map scale and ski settings changed.
+    const parsed = parsePresetJson(
+      JSON.stringify({
+        format: 'strata-preset',
+        version: 1,
+        resolution: 2049,
+        seed: 'old-map',
+        shaping: {
+          worldWidth: 4000,
+          worldDepth: 4000,
+          worldHeight: 600,
+          islandMode: false,
+          islandBorderHeight: 0,
+          islandRadius: 0.75,
+          islandFalloff: 2,
+          islandNoiseWarp: 0.15,
+          coastDetail: 0.55,
+          coastJaggedness: 0.45,
+          coastalShelfWidth: 0.12,
+          breakOffStrength: 0.35,
+          breakOffScale: 3.5,
+          cliffSteepness: 0.4,
+          erosionIterations: 0,
+          erosionTalus: 0.004,
+          erosionStrength: 0.45,
+          edgeFlatten: 0,
+          skiSlopesEnabled: true,
+          skiHubMode: 'hybrid',
+          skiMountainScale: 0.5,
+          skiRunWidth: 0.018,
+          skiBaseSteepness: 1,
+          skiSteepnessVariation: 0.55,
+          skiWinding: 0.65,
+          skiCarveDepth: 0.55,
+          skiMinSlopeAngle: 5,
+          skiMaxSlopeAngle: 45,
+          skiMountainStartElevation: 0.45,
+          skiStartProminence: 0.025,
+          skiMaxHeightDelta: 0.04,
+          skiMaxFillHeight: 0.02,
+          skiFlatCarvingReduction: true,
+          skiCarveTransition: 120,
+          skiMinSeparation: 80,
+          skiSwitchbackTurnRadius: 140,
+          skiHubSnapRadius: 500,
+          skiShowOverlay: true,
+          skiManualHubs: [
+            {
+              id: 'summit',
+              kind: 'top',
+              x: 0.4,
+              y: 0.2,
+            },
+          ],
+          scale: 4.2,
+          octaves: 5,
+          lacunarity: 2,
+          gain: 0.5,
+          ridgeSharpness: 0.72,
+          warpStrength: 0.22,
+          warpScale: 2.2,
+          valleyFloor: 0.06,
+          terraceEnabled: false,
+          terraceSteps: 8,
+          terraceStrength: 0.75,
+        },
+        exportSettings: {
+          byteOrder: 'little',
+          flipY: true,
+        },
+        preview: {
+          kind: '2d',
+          mode: 'hillshade',
+          terrainHeightScale: 0.25,
+        },
+      }),
+    )
+    // Only the old run width, a fraction of the map, has to be replaced.
+    assert.deepEqual(parsed.issues, ['shaping.skiRunWidth'])
+    const { shaping } = parsed.state
+    assert.equal(parsed.state.resolution, 2049)
+    assert.equal(parsed.state.seedInput, 'old-map')
+    assert.equal(shaping.scale, 4.2)
+    assert.equal(shaping.worldHeight, 600)
+    assert.equal(shaping.skiSlopesEnabled, true)
+    assert.deepEqual(shaping.skiManualHubs, [{ id: 'summit', kind: 'top', x: 0.4, y: 0.2 }])
+    for (const key of Object.keys(SKI_RANGES) as (keyof typeof SKI_RANGES)[]) {
+      assert.equal(shaping[key], DEFAULT_SHAPING[key])
+    }
+    assert.deepEqual(Object.keys(shaping).sort(), Object.keys(DEFAULT_SHAPING).sort())
+  })
+
+  it('exports every ski setting', () => {
+    const { shaping } = createPresetDocument(sampleState())
+    for (const key of Object.keys(DEFAULT_SKI)) assert.ok(key in shaping, key)
+    for (const key of Object.keys(SKI_RANGES)) assert.ok(key in shaping, key)
+  })
+
+  it('replaces run widths stored as a fraction of the map with the default', () => {
+    const document = createPresetDocument(sampleState())
+    const parsed = parsePresetJson(
+      JSON.stringify({ ...document, shaping: { ...document.shaping, skiRunWidth: 0.018 } }),
+    )
+    assert.equal(parsed.state.shaping.skiRunWidth, DEFAULT_SHAPING.skiRunWidth)
+    assert.deepEqual(parsed.issues, ['shaping.skiRunWidth'])
+  })
+
+  it('replaces run counts that add up to none or more than 100', () => {
+    for (const counts of [
+      { skiEasyRuns: 0, skiIntermediateRuns: 0, skiHardRuns: 0 },
+      { skiEasyRuns: 50, skiIntermediateRuns: 50, skiHardRuns: 1 },
+    ]) {
+      const document = createPresetDocument(sampleState())
+      const parsed = parsePresetJson(
+        JSON.stringify({ ...document, shaping: { ...document.shaping, ...counts } }),
+      )
+      assert.equal(parsed.state.shaping.skiEasyRuns, DEFAULT_SHAPING.skiEasyRuns)
+      assert.equal(parsed.state.shaping.skiIntermediateRuns, DEFAULT_SHAPING.skiIntermediateRuns)
+      assert.equal(parsed.state.shaping.skiHardRuns, DEFAULT_SHAPING.skiHardRuns)
+      assert.deepEqual(parsed.issues, [
+        'shaping.skiEasyRuns',
+        'shaping.skiIntermediateRuns',
+        'shaping.skiHardRuns',
+      ])
+    }
+  })
+
   it('accepts boundary values across every shaping range', () => {
     const state = createDefaultPresetFileState()
     state.shaping = {
       ...state.shaping,
+      worldHeight: 5000,
+      mountainSize: 16000,
       scale: 1,
       octaves: 8,
       lacunarity: 3.5,
@@ -329,12 +520,15 @@ describe('preset file parsing and validation', () => {
       edgeFlatten: 1,
       skiSlopesEnabled: true,
       skiHubMode: 'auto',
-      skiMountainScale: 1,
-      skiRunWidth: 0.06,
-      skiBaseSteepness: 2.5,
-      skiSteepnessVariation: 1,
-      skiWinding: 1,
-      skiCarveDepth: 1,
+      skiEasyRuns: 0,
+      skiIntermediateRuns: 0,
+      skiHardRuns: 100,
+      skiRunWidth: 60,
+      skiMinTurnRadius: 200,
+      skiMinGap: 200,
+      skiMaxSideTilt: 15,
+      skiMaxCutFill: 50,
+      skiMaxStep: 3,
       skiShowOverlay: false,
       skiManualHubs: [
         { id: 't', kind: 'top', x: 0, y: 0 },
@@ -350,14 +544,19 @@ describe('preset file parsing and validation', () => {
     const low = createDefaultPresetFileState()
     low.shaping = {
       ...low.shaping,
+      worldHeight: 10,
+      mountainSize: 1000,
       skiSlopesEnabled: true,
       skiHubMode: 'manual',
-      skiMountainScale: 0,
-      skiRunWidth: 0.005,
-      skiBaseSteepness: 0.1,
-      skiSteepnessVariation: 0,
-      skiWinding: 0,
-      skiCarveDepth: 0,
+      skiEasyRuns: 1,
+      skiIntermediateRuns: 0,
+      skiHardRuns: 0,
+      skiRunWidth: 30,
+      skiMinTurnRadius: 20,
+      skiMinGap: 20,
+      skiMaxSideTilt: 2,
+      skiMaxCutFill: 5,
+      skiMaxStep: 0.2,
       skiShowOverlay: true,
       skiManualHubs: [{ id: 'low', kind: 'bottom', x: 0.2, y: 0.9 }],
     }

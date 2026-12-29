@@ -1,5 +1,14 @@
 import type { Heightmap, SkiSlopesData, TerrainParams } from '../types/terrain.ts'
-import { applySkiSlopes } from './generateSkiSlopes.ts'
+import { applySkiSlopes, countRequestedRuns } from './generateSkiSlopes.ts'
+import { softenMountains } from './softenMountains.ts'
+import { MAX_TOTAL_RUNS, SKI_RANGES } from './skiRules.ts'
+import {
+  createMountainLayout,
+  MAX_LOWEST_SUMMIT,
+  MAX_MOUNTAIN_SIZE,
+  MIN_LOWEST_SUMMIT,
+  MIN_MOUNTAIN_SIZE,
+} from './mountainLayout.ts'
 import {
   cellularNoise2D,
   createPermutation,
@@ -7,6 +16,7 @@ import {
   mulberry32,
   seedToUint32,
 } from './noise.ts'
+import { getMapSizeMeters, MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './worldScale.ts'
 
 /** Two-octave warp noise: amplitude of octave 1 relative to octave 0. */
 const WARP_SECOND_AMPLITUDE = 0.5
@@ -69,6 +79,8 @@ const TALUS_NEIGHBOR_WEIGHT = [
  * inward from each edge (`0.15` = outer 15% of the grid on every side).
  */
 const EDGE_FLATTEN_BAND = 0.15
+/** Share of each metric mountain's height that is modulated by the ridge noise. */
+const MOUNTAIN_RIDGE_SHARE = 0.3
 
 interface ResolvedWarp {
   enabled: boolean
@@ -104,6 +116,13 @@ function validateParams(params: TerrainParams): void {
   if (!Number.isInteger(resolution) || resolution < 2) {
     throw new RangeError('resolution must be an integer >= 2.')
   }
+
+  assertRange('worldHeight', params.worldHeight, MIN_WORLD_HEIGHT, MAX_WORLD_HEIGHT)
+  if (params.mountainSize !== 0) {
+    assertRange('mountainSize', params.mountainSize, MIN_MOUNTAIN_SIZE, MAX_MOUNTAIN_SIZE)
+  }
+
+  assertRange('lowestSummit', params.lowestSummit, MIN_LOWEST_SUMMIT, MAX_LOWEST_SUMMIT)
 
   assertFinite('scale', params.scale)
   if (params.scale <= 0) {
@@ -182,14 +201,22 @@ function validateParams(params: TerrainParams): void {
   ) {
     throw new RangeError('skiHubMode must be "auto", "manual", or "hybrid".')
   }
-  assertRange('skiMountainScale', params.skiMountainScale, 0, 1)
-  assertRange('skiRunWidth', params.skiRunWidth, 0.005, 0.06)
-  assertRange('skiBaseSteepness', params.skiBaseSteepness, 0.1, 2.5)
-  assertRange('skiSteepnessVariation', params.skiSteepnessVariation, 0, 1)
-  assertRange('skiWinding', params.skiWinding, 0, 1)
-  assertRange('skiCarveDepth', params.skiCarveDepth, 0, 1)
-  if (typeof params.skiShowOverlay !== 'boolean') {
-    throw new RangeError('skiShowOverlay must be a boolean.')
+  for (const [name, [min, max]] of Object.entries(SKI_RANGES)) {
+    assertRange(name, params[name as keyof typeof SKI_RANGES], min, max)
+  }
+  for (const name of ['skiEasyRuns', 'skiIntermediateRuns', 'skiHardRuns'] as const) {
+    if (!Number.isInteger(params[name])) {
+      throw new RangeError(`${name} must be an integer.`)
+    }
+  }
+  const totalRuns = countRequestedRuns(params)
+  if (totalRuns < 1 || totalRuns > MAX_TOTAL_RUNS) {
+    throw new RangeError(`The number of ski runs must be between 1 and ${MAX_TOTAL_RUNS}.`)
+  }
+  for (const name of ['skiShowOverlay', 'skiNarrowRuns', 'softenMountains'] as const) {
+    if (typeof params[name] !== 'boolean') {
+      throw new RangeError(`${name} must be a boolean.`)
+    }
   }
   if (!Array.isArray(params.skiManualHubs)) {
     throw new RangeError('skiManualHubs must be an array.')
@@ -424,7 +451,10 @@ function createWarp(random: () => number, params: TerrainParams): ResolvedWarp {
  * The returned buffer is row-major with row 0 at the top. `byteOrder` and
  * `flipY` are serialization-only options and are intentionally ignored here.
  */
-export function generateHeightmap(params: TerrainParams): Heightmap {
+export function generateHeightmap(
+  params: TerrainParams,
+  onSkiProgress?: (done: number, total: number) => void,
+): Heightmap {
   validateParams(params)
 
   const resolution = params.resolution
@@ -530,70 +560,100 @@ export function generateHeightmap(params: TerrainParams): Heightmap {
 
   // --- Pass 1: raw ridged multifractal field + observed range --------------
   const inverseEdge = 1 / (resolution - 1)
+  // Metric mountains: noise coordinates count mountains instead of maps. A map
+  // smaller than one mountain holds a smaller one, lowered in Pass 2 to keep
+  // its slopes. Everything here is 1 when `mountainSize` is 0.
+  const mountainsPerMap =
+    params.mountainSize > 0 ? getMapSizeMeters(resolution) / params.mountainSize : 1
+  const noiseSpan = Math.max(1, mountainsPerMap)
+  const reliefScale = Math.min(1, mountainsPerMap)
+
+  /** Write the position the domain warp moves (u, v) to into `out`. */
+  const warpPoint = (u: number, v: number, out: Float64Array): void => {
+    out[0] = u
+    out[1] = v
+    if (!warp.enabled) return
+    const warpU = u * warp.scale
+    const warpV = v * warp.scale
+    const warpU2 = warpU * warp.lacunarity
+    const warpV2 = warpV * warp.lacunarity
+
+    // Two-octave fBm, one seeded field for each displacement axis.
+    const displacementX =
+      gradientNoise2D(warpU + warp.offsetX0, warpV + warp.offsetY0, permutation) +
+      WARP_SECOND_AMPLITUDE *
+        gradientNoise2D(warpU2 + warp.offsetX1, warpV2 + warp.offsetY1, permutation)
+    const displacementY =
+      gradientNoise2D(warpU + warp.offsetX2, warpV + warp.offsetY2, permutation) +
+      WARP_SECOND_AMPLITUDE *
+        gradientNoise2D(warpU2 + warp.offsetX3, warpV2 + warp.offsetY3, permutation)
+    out[0] += displacementX * warp.displacement
+    out[1] += displacementY * warp.displacement
+  }
+
+  /** Ridged multifractal noise in [0, 1] at a warped position. */
+  const ridgesAt = (sampleX: number, sampleY: number): number => {
+    let ridgeSum = 0
+    let weight = 1
+
+    for (let octave = 0; octave < octaves; octave++) {
+      const noise = gradientNoise2D(
+        sampleX * matrixXX[octave] + sampleY * matrixXY[octave] + offsetX[octave],
+        sampleX * matrixYX[octave] + sampleY * matrixYY[octave] + offsetY[octave],
+        permutation,
+      )
+
+      let signal = 1 - Math.abs(noise)
+      if (signal < 0) {
+        signal = 0
+      }
+      if (powerTable !== null) {
+        // Table lookup + linear interpolation approximates signal^exponent.
+        const position = signal * POWER_TABLE_SIZE
+        const lower = position | 0
+        const low = powerTable[lower]
+        signal = low + (powerTable[lower + 1] - low) * (position - lower)
+      }
+
+      signal *= weight
+      weight = signal * RIDGE_WEIGHT_GAIN
+      if (weight > 1) {
+        weight = 1
+      }
+
+      ridgeSum += signal * amplitudes[octave]
+    }
+    return ridgeSum * inverseAmplitudeSum
+  }
+  const mountainRelief = (ridges: number) => 1 - MOUNTAIN_RIDGE_SHARE + MOUNTAIN_RIDGE_SHARE * ridges
+
+  const mountainLayout =
+    params.mountainSize > 0
+      ? createMountainLayout(seed32, params.lowestSummit, {
+          size: noiseSpan,
+          warp: warpPoint,
+          relief: (x, y) => mountainRelief(ridgesAt(x, y)),
+        })
+      : null
+  const warped = new Float64Array(2)
   let rawMin = Infinity
   let rawMax = -Infinity
   let index = 0
 
   for (let row = 0; row < resolution; row++) {
-    const v = row * inverseEdge
+    const v = row * inverseEdge * noiseSpan
 
     for (let column = 0; column < resolution; column++, index++) {
-      const u = column * inverseEdge
-      let sampleX = u
-      let sampleY = v
+      const u = column * inverseEdge * noiseSpan
+      warpPoint(u, v, warped)
+      const sampleX = warped[0]
+      const sampleY = warped[1]
+      let value = ridgesAt(sampleX, sampleY)
 
-      if (warp.enabled) {
-        const warpU = u * warp.scale
-        const warpV = v * warp.scale
-        const warpU2 = warpU * warp.lacunarity
-        const warpV2 = warpV * warp.lacunarity
-
-        // Two-octave fBm, one seeded field for each displacement axis.
-        const displacementX =
-          gradientNoise2D(warpU + warp.offsetX0, warpV + warp.offsetY0, permutation) +
-          WARP_SECOND_AMPLITUDE *
-            gradientNoise2D(warpU2 + warp.offsetX1, warpV2 + warp.offsetY1, permutation)
-        const displacementY =
-          gradientNoise2D(warpU + warp.offsetX2, warpV + warp.offsetY2, permutation) +
-          WARP_SECOND_AMPLITUDE *
-            gradientNoise2D(warpU2 + warp.offsetX3, warpV2 + warp.offsetY3, permutation)
-
-        sampleX += displacementX * warp.displacement
-        sampleY += displacementY * warp.displacement
+      if (mountainLayout !== null) {
+        // Sampling the layout through the domain warp bends ridges and valleys.
+        value = mountainLayout(sampleX, sampleY) * mountainRelief(value)
       }
-
-      let ridgeSum = 0
-      let weight = 1
-
-      for (let octave = 0; octave < octaves; octave++) {
-        const noise = gradientNoise2D(
-          sampleX * matrixXX[octave] + sampleY * matrixXY[octave] + offsetX[octave],
-          sampleX * matrixYX[octave] + sampleY * matrixYY[octave] + offsetY[octave],
-          permutation,
-        )
-
-        let signal = 1 - Math.abs(noise)
-        if (signal < 0) {
-          signal = 0
-        }
-        if (powerTable !== null) {
-          // Table lookup + linear interpolation approximates signal^exponent.
-          const position = signal * POWER_TABLE_SIZE
-          const lower = position | 0
-          const low = powerTable[lower]
-          signal = low + (powerTable[lower + 1] - low) * (position - lower)
-        }
-
-        signal *= weight
-        weight = signal * RIDGE_WEIGHT_GAIN
-        if (weight > 1) {
-          weight = 1
-        }
-
-        ridgeSum += signal * amplitudes[octave]
-      }
-
-      let value = ridgeSum * inverseAmplitudeSum
 
       if (cellularOut !== null) {
         // Low-frequency warp bends the Voronoi edges into organic fault lines.
@@ -700,6 +760,8 @@ export function generateHeightmap(params: TerrainParams): Heightmap {
           : 0.5
       height += (stepped - height) * terraceStrength
     }
+
+    height *= reliefScale
 
     // Lowest retained height before optional inversion.
     height = valleyFloor + height * valleyHeight
@@ -896,16 +958,24 @@ export function generateHeightmap(params: TerrainParams): Heightmap {
     }
   }
 
-  // --- Pass 5: optional ski slopes -----------------------------------------
-  let skiSlopes: SkiSlopesData | undefined
-  if (params.skiSlopesEnabled) {
-    skiSlopes = applySkiSlopes(data, resolution, params)
+  // --- Optional: soften over-steep mountains -------------------------------
+  // Before the edges are flattened, so they still end exactly at their target.
+  if (params.softenMountains) {
+    const waterLevel = params.islandMode ? islandBorderHeight : null
+    softenMountains(data, resolution, params.worldHeight, waterLevel)
   }
 
-  // --- Pass 6: edge / seam flattening --------------------------------------
+  // --- Pass 5: edge / seam flattening --------------------------------------
   if (params.edgeFlatten > 0) {
     const edgeTarget = params.islandMode ? islandBorderHeight : valleyFloor
     applyEdgeFlatten(data, resolution, params.edgeFlatten, edgeTarget)
+  }
+
+  // --- Pass 6: optional ski slopes -----------------------------------------
+  // Last on purpose: every run is checked against the terrain that is returned.
+  let skiSlopes: SkiSlopesData | undefined
+  if (params.skiSlopesEnabled) {
+    skiSlopes = applySkiSlopes(data, resolution, params, onSkiProgress)
   }
 
   const result: Heightmap = {

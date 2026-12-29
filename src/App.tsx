@@ -10,7 +10,9 @@ import { ShapingControls } from './components/ShapingControls.tsx'
 import { UnityImportReference } from './components/UnityImportReference.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
 import { generateHeightmapInWorker } from './engine/heightmapWorkerClient.ts'
+import type { SkiProgress } from './engine/workerProtocol.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
+import { DEFAULT_WORLD_HEIGHT, getMapSize } from './engine/worldScale.ts'
 import { DEFAULT_TERRAIN_HEIGHT_SCALE } from './engine/renderPreview3d.ts'
 import { downloadPresetJson, parsePresetJson } from './presetFile.ts'
 import type { PresetFileState } from './presetFile.ts'
@@ -43,8 +45,8 @@ const GENERATION_DEBOUNCE_MS = 120
  * Key describing the generation-relevant parameters only.
  *
  * Preview-only ski overlay toggles, manual hubs in auto mode, and ski shaping
- * values while ski slopes are disabled do not change the heightmap, so they
- * are normalized away to avoid needless worker runs.
+ * values and the terrain height in metres while ski slopes are disabled do not
+ * change the heightmap, so they are normalized away to avoid needless worker runs.
  */
 function createGenerationKey(params: TerrainParams): string {
   if (!params.skiSlopesEnabled) {
@@ -52,6 +54,9 @@ function createGenerationKey(params: TerrainParams): string {
       ...params,
       ...DEFAULT_SKI,
       skiManualHubs: [],
+      softenMountains: params.softenMountains,
+      // Without ski slopes, only softening depends on the real height.
+      worldHeight: params.softenMountains ? params.worldHeight : DEFAULT_WORLD_HEIGHT,
     })
   }
   return JSON.stringify({
@@ -64,6 +69,7 @@ function createGenerationKey(params: TerrainParams): string {
 interface GeneratedTerrain {
   heightmap: Heightmap
   seed: Seed
+  softened: boolean
   generationMs: number
 }
 
@@ -79,6 +85,7 @@ export default function App() {
   const [terrainHeightScale, setTerrainHeightScale] = useState(DEFAULT_TERRAIN_HEIGHT_SCALE)
 
   const [status, setStatus] = useState<GenerationStatus>('idle')
+  const [skiProgress, setSkiProgress] = useState<SkiProgress | null>(null)
   const [result, setResult] = useState<GeneratedTerrain | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [exportNotice, setExportNotice] = useState<string | null>(null)
@@ -105,6 +112,7 @@ export default function App() {
     [shaping, resolution, resolvedSeed, exportSettings],
   )
 
+  const mapSize = getMapSize(resolution)
   const activePresetId = useMemo(() => findMatchingPresetId(shaping), [shaping])
   const activeHubPlacementMode =
     shaping.skiSlopesEnabled && shaping.skiHubMode !== 'auto' ? hubPlacementMode : null
@@ -116,13 +124,16 @@ export default function App() {
     const params = generationParamsRef.current
 
     setStatus('generating')
+    setSkiProgress(null)
     setErrorMessage(null)
     setExportNotice(null)
 
     const timeout = window.setTimeout(() => {
       const startedAt = performance.now()
 
-      generateHeightmapInWorker(params, controller.signal)
+      generateHeightmapInWorker(params, controller.signal, (progress) => {
+        if (!cancelled) setSkiProgress(progress)
+      })
         .then((heightmap) => {
           if (cancelled) {
             return
@@ -130,6 +141,7 @@ export default function App() {
           setResult({
             heightmap,
             seed: params.seed,
+            softened: params.softenMountains,
             generationMs: performance.now() - startedAt,
           })
           setStatus('ready')
@@ -376,6 +388,15 @@ export default function App() {
             <OutputControls
               resolution={resolution}
               onResolutionChange={setResolution}
+              worldHeight={shaping.worldHeight}
+              onWorldHeightChange={(worldHeight) =>
+                setShaping((current) => ({ ...current, worldHeight }))
+              }
+              lowestSummit={shaping.lowestSummit}
+              onLowestSummitChange={(lowestSummit) =>
+                setShaping((current) => ({ ...current, lowestSummit }))
+              }
+              hasSummits={shaping.mountainSize > 0}
               seedInput={seedInput}
               onSeedInputChange={setSeedInput}
               onRandomizeSeed={handleRandomizeSeed}
@@ -405,6 +426,9 @@ export default function App() {
             <UnityImportReference
               width={resolution}
               height={resolution}
+              mapWidth={mapSize.width}
+              mapDepth={mapSize.depth}
+              worldHeight={shaping.worldHeight}
               byteOrder={exportSettings.byteOrder}
               flipY={exportSettings.flipY}
             />
@@ -420,6 +444,9 @@ export default function App() {
               terrainHeightScale={terrainHeightScale}
               onTerrainHeightScaleChange={setTerrainHeightScale}
               generating={status === 'generating' || status === 'idle'}
+              skiProgress={skiProgress}
+              mapSize={result === null ? mapSize.width : getMapSize(result.heightmap.width).width}
+              mountainsSoftened={result?.softened ?? false}
               showSkiOverlay={showSkiOverlay}
               hubPlacementMode={activeHubPlacementMode}
               onPlaceHub={handlePlaceManualHub}

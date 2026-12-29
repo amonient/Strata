@@ -1,7 +1,11 @@
+import { MAX_LOWEST_SUMMIT, MIN_LOWEST_SUMMIT } from '../engine/mountainLayout.ts'
+import { getMapSizeMeters, MAX_WORLD_HEIGHT } from '../engine/worldScale.ts'
+import { formatMapSize, formatMeters, groupThousands } from '../format.ts'
 import { SUPPORTED_RESOLUTIONS } from '../types/terrain.ts'
 import type { StandardResolution } from '../types/terrain.ts'
 import { SegmentedControl } from './SegmentedControl.tsx'
 import type { SegmentedOption } from './SegmentedControl.tsx'
+import { SliderField } from './SliderField.tsx'
 
 const QUICK_RESOLUTIONS: readonly StandardResolution[] = [513, 1025, 2049, 4097]
 const SMALL_RESOLUTIONS: readonly StandardResolution[] = [33, 65, 129, 257]
@@ -23,17 +27,24 @@ function toResolutionOptions(
   return resolutions.map((resolution) => ({
     value: resolution,
     label: `${resolution} × ${resolution}`,
-    hint: RESOLUTION_HINTS[resolution],
+    hint: `${RESOLUTION_HINTS[resolution]} · ${formatMapSize(getMapSizeMeters(resolution))}`,
   }))
 }
 
 const QUICK_RESOLUTION_OPTIONS = toResolutionOptions(QUICK_RESOLUTIONS)
 const SMALL_RESOLUTION_OPTIONS = toResolutionOptions(SMALL_RESOLUTIONS)
 
-
 export interface OutputControlsProps {
   resolution: StandardResolution
   onResolutionChange: (resolution: StandardResolution) => void
+  /** Terrain height in metres at normalized height 1. */
+  worldHeight: number
+  onWorldHeightChange: (height: number) => void
+  /** Lowest summit as a share of the tallest. */
+  lowestSummit: number
+  onLowestSummitChange: (share: number) => void
+  /** Whether mountains have a real size, so that their summits can be set. */
+  hasSummits: boolean
   seedInput: string
   onSeedInputChange: (value: string) => void
   onRandomizeSeed: () => void
@@ -42,10 +53,17 @@ export interface OutputControlsProps {
 export function OutputControls({
   resolution,
   onResolutionChange,
+  worldHeight,
+  onWorldHeightChange,
+  lowestSummit,
+  onLowestSummitChange,
+  hasSummits,
   seedInput,
   onSeedInputChange,
   onRandomizeSeed,
 }: OutputControlsProps) {
+  const mapSize = getMapSizeMeters(resolution)
+
   return (
     <section
       aria-labelledby="output-heading"
@@ -84,6 +102,54 @@ export function OutputControls({
           Unity Terrain standard sizes: {SUPPORTED_RESOLUTIONS.join(', ')}. Each is a square
           power-of-two + 1 grid; larger grids take longer to generate.
         </p>
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/50 px-3 py-2">
+        <span className="text-xs font-medium tracking-wide text-stone-400 uppercase">
+          Terrain size
+        </span>
+        <span
+          data-testid="map-size-readout"
+          aria-live="polite"
+          className="font-mono text-xs text-emerald-300 tabular-nums"
+        >
+          {groupThousands(mapSize)} × {groupThousands(mapSize)} m · {formatMeters(worldHeight)} high
+        </span>
+        <p className="w-full text-xs leading-5 text-stone-500">
+          Width and depth follow from the resolution: about 4 m per sample.
+        </p>
+      </div>
+
+      <div className="mt-5 grid gap-x-6 gap-y-5 sm:grid-cols-2">
+        <SliderField
+          id="param-world-height"
+          label="Tallest Summit"
+          value={worldHeight}
+          min={100}
+          max={MAX_WORLD_HEIGHT}
+          step={50}
+          formatValue={formatMeters}
+          hint="Set this as Terrain Height in Unity."
+          onChange={onWorldHeightChange}
+        />
+        <SliderField
+          id="param-lowest-summit"
+          label="Lowest Summit"
+          value={Math.round(lowestSummit * 100)}
+          min={MIN_LOWEST_SUMMIT * 100}
+          max={MAX_LOWEST_SUMMIT * 100}
+          step={1}
+          disabled={!hasSummits}
+          formatValue={(percent) =>
+            hasSummits ? `${formatMeters((worldHeight * percent) / 100)} · ${percent}%` : '–'
+          }
+          hint={
+            hasSummits
+              ? 'The other summits are spread between this and the tallest.'
+              : 'Only for mountains with a real size. Pick the Ski Resort preset to use it.'
+          }
+          onChange={(percent) => onLowestSummitChange(percent / 100)}
+        />
       </div>
 
       <div className="mt-5">

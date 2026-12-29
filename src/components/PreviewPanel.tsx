@@ -19,6 +19,8 @@ import {
   renderSkiOverlay,
   SKI_OVERLAY_COLORS,
 } from '../engine/skiOverlay.ts'
+import type { SkiProgress } from '../engine/workerProtocol.ts'
+import { summarizeSkiRuns } from '../skiSummary.ts'
 import type { Heightmap, SkiHubKind } from '../types/terrain.ts'
 import { SegmentedControl } from './SegmentedControl.tsx'
 import type { SegmentedOption } from './SegmentedControl.tsx'
@@ -52,6 +54,12 @@ interface DragState {
   lastY: number
 }
 
+const SKI_DIFFICULTIES = [
+  { difficulty: 'easy', label: 'Easy' },
+  { difficulty: 'intermediate', label: 'Intermediate' },
+  { difficulty: 'hard', label: 'Hard' },
+] as const
+
 function formatHeightScale(value: number): string {
   return `${value.toFixed(2)}× width`
 }
@@ -65,6 +73,12 @@ export interface PreviewPanelProps {
   terrainHeightScale: number
   onTerrainHeightScaleChange: (scale: number) => void
   generating: boolean
+  /** How far making the ski runs has come, or null before that starts. */
+  skiProgress: SkiProgress | null
+  /** Edge length in metres of the terrain on display. */
+  mapSize: number
+  /** Whether `heightmap` was made with softened mountains. */
+  mountainsSoftened: boolean
   /** Draw generated ski runs and hubs over the 2D preview when data is available. */
   showSkiOverlay: boolean
   /** Active manual hub placement mode, or null when not placing. */
@@ -82,6 +96,9 @@ export function PreviewPanel({
   terrainHeightScale,
   onTerrainHeightScaleChange,
   generating,
+  skiProgress,
+  mapSize,
+  mountainsSoftened,
   showSkiOverlay,
   hubPlacementMode,
   onPlaceHub,
@@ -272,6 +289,10 @@ export function PreviewPanel({
         ? 'Generating first heightmap…'
         : 'No terrain yet'
       : 'Updating terrain…'
+  const progressLabel =
+    generating && skiProgress !== null
+      ? `Trying ski run ${skiProgress.done + 1} of ${skiProgress.total}`
+      : null
   const subtitle = is3d
     ? 'Flat-shaded orbit preview'
     : mode === 'hillshade'
@@ -287,6 +308,10 @@ export function PreviewPanel({
   const skiOverlayData =
     !is3d && showSkiOverlay && heightmap?.skiSlopes !== undefined
       ? heightmap.skiSlopes
+      : null
+  const skiSummary =
+    heightmap?.skiSlopes !== undefined
+      ? summarizeSkiRuns(heightmap.skiSlopes, mapSize, mountainsSoftened)
       : null
   const canvasCursorClass =
     hubPlacementMode !== null && !is3d
@@ -348,7 +373,7 @@ export function PreviewPanel({
 
         {showLoadingOverlay && (
           <div
-            className={`absolute inset-0 flex flex-col items-center justify-center gap-2.5 ${
+            className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2.5 ${
               heightmap === null
                 ? 'bg-stone-950'
                 : 'bg-stone-950/50 backdrop-blur-[1px]'
@@ -364,6 +389,16 @@ export function PreviewPanel({
             <span className="rounded-full bg-stone-950/80 px-3 py-1 text-xs font-medium text-stone-200">
               {loadingLabel}
             </span>
+            {progressLabel !== null && (
+              // Not announced: it changes too often for a screen reader.
+              <span
+                aria-hidden="true"
+                data-testid="ski-progress"
+                className="rounded-full bg-stone-950/80 px-3 py-1 font-mono text-[11px] text-stone-300 tabular-nums"
+              >
+                {progressLabel}
+              </span>
+            )}
           </div>
         )}
 
@@ -389,55 +424,59 @@ export function PreviewPanel({
         </div>
       )}
 
-      {skiOverlayData !== null && (
+      {skiSummary !== null && heightmap?.skiSlopes !== undefined && (
         <div className="mt-3 rounded-xl border border-stone-800 bg-stone-950/60 px-3 py-2">
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11px] text-stone-400">
-            <span className="font-medium text-stone-300">Ski overlay</span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="inline-block h-0.5 w-4 rounded"
-                style={{ backgroundColor: SKI_OVERLAY_COLORS.easy }}
-              />
-              Easy
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="inline-block h-0.5 w-4 rounded"
-                style={{ backgroundColor: SKI_OVERLAY_COLORS.intermediate }}
-              />
-              Intermediate
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="inline-block h-0.5 w-4 rounded"
-                style={{ backgroundColor: SKI_OVERLAY_COLORS.advanced }}
-              />
-              Advanced
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span aria-hidden="true" style={{ color: SKI_OVERLAY_COLORS.topHub }}>
-                ▲
+          <div
+            data-testid="ski-run-legend"
+            className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11px] text-stone-400"
+          >
+            <span className="font-medium text-stone-300">Ski runs</span>
+            {SKI_DIFFICULTIES.map(({ difficulty, label }) => (
+              <span key={difficulty} className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-0.5 w-4 rounded"
+                  style={{ backgroundColor: SKI_OVERLAY_COLORS[difficulty] }}
+                />
+                {label} {skiSummary.made[difficulty]}
               </span>
-              Top hubs
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span aria-hidden="true" style={{ color: SKI_OVERLAY_COLORS.bottomHub }}>
-                ●
-              </span>
-              Bottom hubs
-            </span>
-            <span>White ring = manual hub</span>
+            ))}
+            {skiOverlayData !== null && (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden="true" style={{ color: SKI_OVERLAY_COLORS.topHub }}>
+                    ▲
+                  </span>
+                  Top hub
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden="true" style={{ color: SKI_OVERLAY_COLORS.bottomHub }}>
+                    ●
+                  </span>
+                  Bottom hub
+                </span>
+                <span>White ring = manual hub</span>
+              </>
+            )}
           </div>
           <div
             data-testid="ski-overlay-count"
             className="mt-1.5 font-mono text-[11px] text-stone-400 tabular-nums"
           >
-            {skiOverlayData.runs.length} runs · {skiOverlayData.topHubs.length} top hubs ·{' '}
-            {skiOverlayData.bottomHubs.length} bottom hubs
+            {heightmap.skiSlopes.runs.length} runs · {heightmap.skiSlopes.topHubs.length} top hubs ·{' '}
+            {heightmap.skiSlopes.bottomHubs.length} bottom hubs
           </div>
+          {skiSummary.headline !== null && (
+            <div data-testid="ski-missing-runs" className="mt-2 text-xs leading-5 text-amber-200">
+              <p className="font-medium">{skiSummary.headline}</p>
+              <ul className="list-disc pl-4 text-stone-400">
+                {skiSummary.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+              {skiSummary.tip !== null && <p className="mt-1 text-stone-300">{skiSummary.tip}</p>}
+            </div>
+          )}
         </div>
       )}
 

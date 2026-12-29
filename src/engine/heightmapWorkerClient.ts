@@ -2,6 +2,7 @@ import type { Heightmap, TerrainParams } from '../types/terrain.ts'
 import type {
   GenerateHeightmapRequest,
   GenerateHeightmapResponse,
+  SkiProgress,
 } from './workerProtocol.ts'
 
 function createAbortError(): DOMException {
@@ -15,10 +16,12 @@ function createAbortError(): DOMException {
  * `AbortSignal` to cancel an in-flight job (for example while dragging sliders):
  * the worker is terminated immediately and the promise rejects with an
  * `AbortError`. The returned Float32Array buffer is transferred, not copied.
+ * `onProgress` reports how far making the ski runs has come.
  */
 export function generateHeightmapInWorker(
   params: TerrainParams,
   signal?: AbortSignal,
+  onProgress?: (progress: SkiProgress) => void,
 ): Promise<Heightmap> {
   return new Promise<Heightmap>((resolve, reject) => {
     if (signal?.aborted) {
@@ -48,6 +51,11 @@ export function generateHeightmapInWorker(
       const response = event.data
 
       if (response.id !== 1) {
+        return
+      }
+
+      if ('progress' in response) {
+        onProgress?.(response.progress)
         return
       }
 

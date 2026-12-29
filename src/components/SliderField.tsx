@@ -9,6 +9,8 @@ export interface SliderFieldProps {
   formatValue?: (value: number) => string
   hint?: string
   disabled?: boolean
+  /** Color the setting has elsewhere in the app, shown as a dot. */
+  color?: string
 }
 
 export function SliderField({
@@ -22,6 +24,7 @@ export function SliderField({
   formatValue = (current) => String(current),
   hint,
   disabled = false,
+  color,
 }: SliderFieldProps) {
   const formatted = formatValue(value)
 
@@ -29,11 +32,18 @@ export function SliderField({
     <div className={disabled ? 'opacity-50 transition-opacity' : 'transition-opacity'}>
       <div className="flex items-baseline justify-between gap-3">
         <label htmlFor={id} className="text-sm font-medium text-stone-200">
+          {color !== undefined && (
+            <span
+              aria-hidden="true"
+              className="mr-1.5 inline-block h-2 w-2 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+          )}
           {label}
         </label>
         <output
           htmlFor={id}
-          className="rounded-md bg-stone-950/70 px-1.5 py-0.5 font-mono text-xs text-emerald-300 tabular-nums"
+          className="rounded-md bg-stone-950/70 px-1.5 py-0.5 shrink-0 whitespace-nowrap font-mono text-xs text-emerald-300 tabular-nums"
         >
           {formatted}
         </output>

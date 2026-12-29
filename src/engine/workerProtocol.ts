@@ -20,4 +20,19 @@ export interface GenerateHeightmapFailure {
   error: string
 }
 
-export type GenerateHeightmapResponse = GenerateHeightmapSuccess | GenerateHeightmapFailure
+/** Requested ski runs dealt with so far. */
+export interface SkiProgress {
+  done: number
+  total: number
+}
+
+/** Worker -> main thread message while ski runs are being made. */
+export interface GenerateHeightmapProgress {
+  id: number
+  progress: SkiProgress
+}
+
+export type GenerateHeightmapResponse =
+  | GenerateHeightmapSuccess
+  | GenerateHeightmapFailure
+  | GenerateHeightmapProgress

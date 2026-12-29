@@ -69,12 +69,14 @@ describe('terrain presets and parameter building', () => {
       assert.equal(preset.shaping.edgeFlatten, 0)
     }
 
-    // Ski slopes are off by default and every starter preset starts with the
-    // same default ski settings and no manual hubs.
+    // Ski slopes are off by default. Every starter preset has the default ski
+    // settings and no manual hubs; only Ski Resort turns ski slopes on.
     for (const key of Object.keys(DEFAULT_SKI) as Array<keyof typeof DEFAULT_SKI>) {
       assert.deepEqual(DEFAULT_SHAPING[key], DEFAULT_SKI[key])
       for (const preset of TERRAIN_PRESETS) {
-        assert.deepEqual(preset.shaping[key], DEFAULT_SKI[key])
+        const expected =
+          key === 'skiSlopesEnabled' ? preset.id === 'ski-resort' : DEFAULT_SKI[key]
+        assert.deepEqual(preset.shaping[key], expected)
       }
     }
     assert.deepEqual(DEFAULT_SHAPING.skiManualHubs, [])
@@ -87,12 +89,18 @@ describe('terrain presets and parameter building', () => {
       { skiSlopesEnabled: true },
       { skiHubMode: 'auto' },
       { skiHubMode: 'manual' },
-      { skiMountainScale: 0.9 },
-      { skiRunWidth: 0.03 },
-      { skiBaseSteepness: 1.5 },
-      { skiSteepnessVariation: 0.2 },
-      { skiWinding: 0.9 },
-      { skiCarveDepth: 0.9 },
+      { skiEasyRuns: 1 },
+      { skiIntermediateRuns: 5 },
+      { skiHardRuns: 0 },
+      { skiRunWidth: 30 },
+      { skiMinTurnRadius: 60 },
+      { skiMinGap: 80 },
+      { skiMaxSideTilt: 5 },
+      { skiMaxCutFill: 10 },
+      { skiMaxStep: 0.5 },
+      { skiSteepStep: 1 },
+      { skiNarrowRuns: false },
+      { softenMountains: true },
       { skiShowOverlay: false },
       { skiManualHubs: [{ id: 'top-1', kind: 'top', x: 0.5, y: 0.2 }] },
     ]
@@ -110,24 +118,36 @@ describe('terrain presets and parameter building', () => {
       ...DEFAULT_SHAPING,
       skiSlopesEnabled: true,
       skiHubMode: 'manual',
-      skiMountainScale: 0.75,
-      skiRunWidth: 0.031,
-      skiBaseSteepness: 1.6,
-      skiSteepnessVariation: 0.4,
-      skiWinding: 0.8,
-      skiCarveDepth: 0.7,
+      skiEasyRuns: 2,
+      skiIntermediateRuns: 5,
+      skiHardRuns: 1,
+      skiRunWidth: 31,
+      skiMinTurnRadius: 60,
+      skiMinGap: 55,
+      skiMaxSideTilt: 6,
+      skiMaxCutFill: 12,
+      skiMaxStep: 0.8,
+      skiSteepStep: 1.4,
+      skiNarrowRuns: false,
+      softenMountains: true,
       skiShowOverlay: false,
       skiManualHubs: manualHubs,
     }
     const built = buildTerrainParams(shaping, 257, 'ski-seed')
     assert.equal(built.skiSlopesEnabled, true)
     assert.equal(built.skiHubMode, 'manual')
-    assert.equal(built.skiMountainScale, 0.75)
-    assert.equal(built.skiRunWidth, 0.031)
-    assert.equal(built.skiBaseSteepness, 1.6)
-    assert.equal(built.skiSteepnessVariation, 0.4)
-    assert.equal(built.skiWinding, 0.8)
-    assert.equal(built.skiCarveDepth, 0.7)
+    assert.equal(built.skiEasyRuns, 2)
+    assert.equal(built.skiIntermediateRuns, 5)
+    assert.equal(built.skiHardRuns, 1)
+    assert.equal(built.skiRunWidth, 31)
+    assert.equal(built.skiMinTurnRadius, 60)
+    assert.equal(built.skiMinGap, 55)
+    assert.equal(built.skiMaxSideTilt, 6)
+    assert.equal(built.skiMaxCutFill, 12)
+    assert.equal(built.skiMaxStep, 0.8)
+    assert.equal(built.skiSteepStep, 1.4)
+    assert.equal(built.skiNarrowRuns, false)
+    assert.equal(built.softenMountains, true)
     assert.equal(built.skiShowOverlay, false)
     assert.deepEqual(built.skiManualHubs, manualHubs)
     assert.notEqual(built.skiManualHubs, manualHubs)

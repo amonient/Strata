@@ -14,3 +14,19 @@ export function formatFileSize(bytes: number): string {
   }
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
+
+/** Whole metres with thousands separators, e.g. `4,000 m`. */
+export function formatMeters(meters: number): string {
+  return `${groupThousands(meters)} m`
+}
+
+/** Short map size for buttons: `400 m`, `1.2 km`, `16 km`. */
+export function formatMapSize(meters: number): string {
+  return meters < 1000 ? `${meters} m` : `${meters / 1000} km`
+}
+
+export function groupThousands(value: number): string {
+  return Math.round(value)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}

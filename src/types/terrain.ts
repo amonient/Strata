@@ -23,6 +23,9 @@ export type ByteOrder = 'little' | 'big'
 /** How ski lift hubs are chosen: auto, manual-only, or hybrid (manual + auto fill). */
 export type SkiHubMode = 'auto' | 'manual' | 'hybrid'
 
+/** Difficulty of a ski run; sets its target and maximum gradient. */
+export type SkiDifficulty = 'easy' | 'intermediate' | 'hard'
+
 /** Whether a lift hub sits at the top or bottom of a ski run. */
 export type SkiHubKind = 'top' | 'bottom'
 
@@ -47,21 +50,59 @@ export interface SkiHub extends SkiPoint {
   source: 'auto' | 'manual'
 }
 
-/** A generated ski run polyline linking a top hub to a bottom hub. */
+/** Machine-readable reason a requested run or hub was left out. */
+export type SkiDiagnosticCode =
+  | 'no_mountain'
+  | 'no_hubs'
+  | 'no_route'
+  | 'hub_unused'
+  | 'gradient'
+  | 'flat_stretch'
+  | 'uphill'
+  | 'side_tilt'
+  | 'height_limit'
+  | 'turn_radius'
+  | 'self_intersection'
+  | 'separation'
+  | 'added_step'
+  | 'width'
+
+/** One reason, in plain words, for UI display and automated inspection. */
+export interface SkiDiagnosticIssue {
+  code: SkiDiagnosticCode
+  message: string
+  hubId?: string
+  /** Difficulty of the run that could not be made. */
+  difficulty?: SkiDifficulty
+}
+
+/** How many runs were asked for, how many were made, and why any are missing. */
+export interface SkiDiagnostics {
+  requestedRuns: number
+  acceptedRuns: number
+  issues: SkiDiagnosticIssue[]
+}
+
+/** A generated ski run linking a top hub to a bottom hub. */
 export interface SkiRun {
   id: string
   topHubId: string
   bottomHubId: string
-  /** Sampled centerline points from the top hub to the bottom hub, in order. */
+  difficulty: SkiDifficulty
+  /** Evenly spaced centreline points from the top hub to the bottom hub. */
   points: SkiPoint[]
-  /** Effective steepness multiplier for this run (varies around skiBaseSteepness). */
-  steepness: number
-  /** Relative steepness class in [0, 1], used for color-coding and ordering. */
-  difficulty: number
-  /** Full corridor width as a fraction of terrain width. */
+  /** Requested piste width in metres. */
   width: number
-  /** Normalized ground length of the polyline. */
+  /** Piste width in metres at every point; below `width` where it narrows. */
+  widths: number[]
+  /** Horizontal length of the centreline in metres. */
   length: number
+  /** Elevation lost from top to bottom in metres. */
+  drop: number
+  /** Average gradient on the finished terrain in degrees. */
+  averageSlope: number
+  /** Steepest gradient over any 30 m of the finished terrain in degrees. */
+  maxSlope: number
 }
 
 /** Generated ski-run layout attached to a heightmap when ski slopes are enabled. */
@@ -70,6 +111,8 @@ export interface SkiSlopesData {
   topHubs: SkiHub[]
   bottomHubs: SkiHub[]
   runs: SkiRun[]
+  /** Planning diagnostics; present on freshly generated layouts. */
+  diagnostics?: SkiDiagnostics
 }
 
 /**
@@ -84,6 +127,29 @@ export interface TerrainParams {
 
   /** Seed for repeatable output. Integer numbers map directly to uint32; other values are hashed. */
   seed: Seed
+
+  /**
+   * Physical elevation of normalized height 1 in world metres, in [10, 5000].
+   * Default `1500`. The map width and depth are not parameters: they follow
+   * from `resolution` (see `getMapSizeMeters`).
+   */
+  worldHeight: number
+
+  /**
+   * Mountain spacing in world metres, or `0` to size features as a fraction of
+   * the map. When positive, summits sit about this far apart and every noise
+   * frequency counts features per mountain instead of per map, so larger maps
+   * hold more mountains rather than stretched ones. Maps smaller than one
+   * mountain get a proportionally lower one. Default `0`.
+   */
+  mountainSize: number
+
+  /**
+   * Height of the lowest summit as a share of the tallest one, which is
+   * `worldHeight` metres high; in [0.3, 1]. Default `0.85`. Only used while
+   * `mountainSize` is positive.
+   */
+  lowestSummit: number
 
   /** Base noise frequency: higher values produce more, smaller mountain features. Must be > 0. */
   scale: number
@@ -228,29 +294,56 @@ export interface TerrainParams {
    */
   edgeFlatten: number
 
-  /** Enable the optional ski-slope generator (hubs, linked runs, carving). Default `false`. */
+  /** Enable the optional ski-slope generator. Default `false`. */
   skiSlopesEnabled: boolean
 
   /** How lift hubs are chosen: `'auto'`, `'manual'`, or `'hybrid'` (manual + auto fill). */
   skiHubMode: SkiHubMode
 
-  /** Mountain system size in [0, 1]: scales hub and run counts. Default `0.5`. */
-  skiMountainScale: number
+  /** Number of easy runs to make, integer in [0, 100]. Default `3`. */
+  skiEasyRuns: number
 
-  /** Full ski run/piste width as a fraction of terrain width, in [0.005, 0.06]. Default `0.018`. */
+  /** Number of intermediate runs to make, integer in [0, 100]. Default `4`. */
+  skiIntermediateRuns: number
+
+  /** Number of hard runs to make, integer in [0, 100]; all three add up to 1-100. Default `3`. */
+  skiHardRuns: number
+
+  /** Piste width in world metres, in [30, 60]. Default `45`. */
   skiRunWidth: number
 
-  /** Target slope steepness multiplier for graded runs, in [0.1, 2.5]. Default `1`. */
-  skiBaseSteepness: number
+  /**
+   * Minimum turn radius in world metres, in [20, 200]. Never less than half the
+   * piste width plus 5 m. Default `40`.
+   */
+  skiMinTurnRadius: number
 
-  /** Per-run steepness variety in [0, 1]: 0 uniform, 1 gentler-to-steeper pitches. Default `0.55`. */
-  skiSteepnessVariation: number
+  /** Minimum edge-to-edge gap between pistes in world metres, in [20, 200]. Default `40`. */
+  skiMinGap: number
 
-  /** How much runs weave/switchback instead of running straight, in [0, 1]. Default `0.65`. */
-  skiWinding: number
+  /** Largest slope across a piste in degrees, in [2, 15]. Default `8`. */
+  skiMaxSideTilt: number
 
-  /** Carve/grading strength in [0, 1]; curves and contour crossings carve deeper. Default `0.55`. */
-  skiCarveDepth: number
+  /** Largest cut or fill in world metres, in [5, 50]. Default `15`. */
+  skiMaxCutFill: number
+
+  /** Largest height step the pistes may add between touching pixels in metres, in [0.2, 3]. Default `1`. */
+  skiMaxStep: number
+
+  /**
+   * The same where the terrain without runs already steps more than 2 m between
+   * the two pixels, in [0.2, 2]. Never less than `skiMaxStep`. Default `2`.
+   */
+  skiSteepStep: number
+
+  /** Let pistes narrow to 30 m where their full width does not fit. Default `true`. */
+  skiNarrowRuns: boolean
+
+  /**
+   * Reshape over-steep ground so that it can be skied. Unlike the other ski
+   * settings this also applies while ski slopes are off. Default `false`.
+   */
+  softenMountains: boolean
 
   /** Toggle the 2D preview overlay for runs and lift hubs. Default `true`. */
   skiShowOverlay: boolean

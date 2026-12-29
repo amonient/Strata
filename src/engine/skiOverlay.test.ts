@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import type { SkiSlopesData } from '../types/terrain.ts'
 import {
   clientPointToNormalized,
-  getSkiDifficultyClass,
+  getSkiOverlayScale,
   getSkiRunColor,
   normalizedToCanvasPoint,
   renderSkiOverlay,
@@ -90,10 +90,13 @@ const sampleSkiData: SkiSlopesData = {
         { x: 0.5, y: 0.5 },
         { x: 0.75, y: 0.8 },
       ],
-      steepness: 0.8,
-      difficulty: 0.1,
-      width: 0.018,
-      length: 0.72,
+      difficulty: 'easy',
+      width: 45,
+      widths: [45, 45, 45],
+      length: 1500,
+      drop: 270,
+      averageSlope: 10.2,
+      maxSlope: 13,
     },
     {
       id: 'run-2',
@@ -104,28 +107,32 @@ const sampleSkiData: SkiSlopesData = {
         { x: 0.6, y: 0.4 },
         { x: 0.75, y: 0.8 },
       ],
-      steepness: 1.8,
-      difficulty: 0.9,
-      width: 0.03,
-      length: 0.68,
+      difficulty: 'hard',
+      width: 60,
+      widths: [60, 60, 60],
+      length: 1400,
+      drop: 700,
+      averageSlope: 26.6,
+      maxSlope: 33,
     },
   ],
 }
 
 describe('ski overlay helpers', () => {
-  it('classifies run difficulty into distinct color bands', () => {
-    assert.equal(getSkiDifficultyClass(-1), 'easy')
-    assert.equal(getSkiDifficultyClass(0.33), 'easy')
-    assert.equal(getSkiDifficultyClass(0.34), 'intermediate')
-    assert.equal(getSkiDifficultyClass(0.66), 'intermediate')
-    assert.equal(getSkiDifficultyClass(0.67), 'advanced')
-    assert.equal(getSkiDifficultyClass(2), 'advanced')
-    assert.equal(getSkiRunColor(0.1), SKI_OVERLAY_COLORS.easy)
-    assert.equal(getSkiRunColor(0.5), SKI_OVERLAY_COLORS.intermediate)
-    assert.equal(getSkiRunColor(0.9), SKI_OVERLAY_COLORS.advanced)
+  it('gives every difficulty its own colour', () => {
+    assert.equal(getSkiRunColor('easy'), SKI_OVERLAY_COLORS.easy)
+    assert.equal(getSkiRunColor('intermediate'), SKI_OVERLAY_COLORS.intermediate)
+    assert.equal(getSkiRunColor('hard'), SKI_OVERLAY_COLORS.hard)
     assert.notEqual(SKI_OVERLAY_COLORS.easy, SKI_OVERLAY_COLORS.intermediate)
-    assert.notEqual(SKI_OVERLAY_COLORS.intermediate, SKI_OVERLAY_COLORS.advanced)
+    assert.notEqual(SKI_OVERLAY_COLORS.intermediate, SKI_OVERLAY_COLORS.hard)
     assert.notEqual(SKI_OVERLAY_COLORS.topHub, SKI_OVERLAY_COLORS.bottomHub)
+  })
+
+  it('draws many runs finer, but never too thin to see', () => {
+    assert.equal(getSkiOverlayScale(0), 1)
+    assert.equal(getSkiOverlayScale(20), 1)
+    assert.ok(getSkiOverlayScale(50) < 0.7)
+    assert.equal(getSkiOverlayScale(100), 0.5)
   })
 
   it('maps normalized points to canvas pixels and pointer positions to normalized coordinates', () => {
@@ -154,7 +161,7 @@ describe('ski overlay helpers', () => {
     assert.ok(fake.calls.includes('save'))
     assert.ok(fake.calls.includes('restore'))
     assert.ok(fake.strokeStyles.includes(SKI_OVERLAY_COLORS.easy))
-    assert.ok(fake.strokeStyles.includes(SKI_OVERLAY_COLORS.advanced))
+    assert.ok(fake.strokeStyles.includes(SKI_OVERLAY_COLORS.hard))
     assert.ok(fake.strokeStyles.includes(SKI_OVERLAY_COLORS.outline))
     assert.ok(fake.strokeStyles.includes(SKI_OVERLAY_COLORS.manualRing))
     assert.ok(fake.fillStyles.includes(SKI_OVERLAY_COLORS.topHub))

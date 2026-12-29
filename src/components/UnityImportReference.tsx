@@ -1,17 +1,15 @@
-import { formatFileSize } from '../format.ts'
+import { formatFileSize, groupThousands } from '../format.ts'
 import type { ByteOrder } from '../types/terrain.ts'
 
 export interface UnityImportReferenceProps {
   width: number
   height: number
+  /** Terrain dimensions in metres. */
+  mapWidth: number
+  mapDepth: number
+  worldHeight: number
   byteOrder: ByteOrder
   flipY: boolean
-}
-
-function groupThousands(value: number): string {
-  return Math.round(value)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
 /**
@@ -21,6 +19,9 @@ function groupThousands(value: number): string {
 export function UnityImportReference({
   width,
   height,
+  mapWidth,
+  mapDepth,
+  worldHeight,
   byteOrder,
   flipY,
 }: UnityImportReferenceProps) {
@@ -115,14 +116,17 @@ export function UnityImportReference({
 
         <div className="rounded-xl border border-stone-800 bg-stone-950/50 p-3">
           <dt className="text-[11px] font-medium tracking-wide text-stone-500 uppercase">
-            Terrain size
+            Terrain size (width × height × length)
           </dt>
-          <dd className="mt-1 font-mono text-sm font-semibold text-stone-100">
-            4000 × Height × 4000 m
+          <dd
+            data-testid="unity-terrain-size"
+            className="mt-1 font-mono text-sm font-semibold text-stone-100"
+          >
+            {groupThousands(mapWidth)} × {groupThousands(worldHeight)} ×{' '}
+            {groupThousands(mapDepth)} m
           </dd>
           <dd className="mt-0.5 text-xs leading-5 text-stone-500">
-            Match Terrain Width / Length / Height in Unity&apos;s Terrain Inspector (e.g. Height
-            600 m).
+            Enter these as Terrain Width, Height and Length in Unity&apos;s Terrain Inspector.
           </dd>
         </div>
       </dl>

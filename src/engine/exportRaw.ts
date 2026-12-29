@@ -17,10 +17,11 @@ import type { Heightmap, Seed } from '../types/terrain.ts'
  *   "Flip Vertically" option OFF. If this exporter uses `flipY: false` (row 0 /
  *   top row first), turn Unity's "Flip Vertically" option ON to compensate.
  * - Terrain Size: raw values are normalized heights, not metres. Unity maps
- *   0 -> terrain base and 65535 -> full Terrain Height. Set the scene's actual
- *   Terrain Size in Terrain Settings, for example Width = 4000 m,
- *   Length = 4000 m, Height = 600 m. Terrain Width/Length only affect horizontal
- *   scale; changing them never requires re-exporting the .raw file.
+ *   0 -> terrain base and 65535 -> full Terrain Height. Set the scene's Terrain
+ *   Size to the values the app shows: Width and Length follow from the resolution
+ *   (see `worldScale.ts`, e.g. 1025 -> 4000 m) and Height defaults to 1500 m.
+ *   Other values never require re-exporting, but slopes will then differ from
+ *   the ones the generator worked with.
  */
 
 export const RAW_HEIGHT_MAX = 65535

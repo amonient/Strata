@@ -1,2349 +1,1223 @@
 import type {
+  SkiDiagnosticIssue,
+  SkiDifficulty,
   SkiHub,
-  SkiHubKind,
-  SkiHubMode,
   SkiManualHub,
   SkiRun,
   SkiSlopesData,
   TerrainParams,
 } from '../types/terrain.ts'
-import { createPermutation, gradientNoise2D, mulberry32, seedToUint32 } from './noise.ts'
+import { BLEND_REACH, fadeChange, FIXED, limitChange, SHOULDER } from './skiBlending.ts'
+import type { PixelWindow, StepLimits } from './skiBlending.ts'
+import { checkSeparation, checkShape, checkSurface, checkWidths } from './skiChecks.ts'
+import type { RunFigures, SkiProblem } from './skiChecks.ts'
+import { gradeProfile, resamplePath, smoothAlong } from './skiProfile.ts'
+import {
+  ACCESS_BLOCKED,
+  ACCESS_FREE,
+  createRouteGrid,
+  createRoutePlanner,
+  MAX_STARTS,
+  sampleGrid,
+} from './skiRouting.ts'
+import type { HubSurface, PlannedRoute, RouteEnd, RouteGrid } from './skiRouting.ts'
+import {
+  getSkiLimits,
+  HUB_ALLOWANCE,
+  MAX_WIDTH_CHANGE,
+  MERGE_RADIUS,
+  sampleElevation,
+  SKI_GRADIENTS,
+  slopeOf,
+  STEEP_GROUND_STEP,
+} from './skiRules.ts'
+import type { SkiLimits, SkiMap, SkiPath } from './skiRules.ts'
+import { getMapSizeMeters } from './worldScale.ts'
 
-/** Minimum number of top/bottom hubs generated per kind at small mountain scale. */
-export const SKI_MIN_HUBS_PER_KIND = 2
-/** Maximum number of top/bottom hubs generated per kind at large mountain scale. */
-export const SKI_MAX_HUBS_PER_KIND = 6
-/** Target run count at skiMountainScale = 0. */
-export const SKI_MIN_RUNS = 6
-/** Target run count at skiMountainScale = 1. */
-export const SKI_MAX_RUNS = 26
+/** Order in which difficulties take turns, so none is left with only scraps. */
+const DIFFICULTIES: readonly SkiDifficulty[] = ['easy', 'intermediate', 'hard']
 
-/** Points sampled along each run polyline for overlay drawing and carving metadata. */
-const PATH_POINT_COUNT = 72
-/** Candidate grid resolution used when scoring auto hub positions. */
-const HUB_CANDIDATE_GRID = 40
-/** Normalized margin from the outer border for auto hubs. */
-const HUB_MARGIN = 0.08
-/** Probe distance used to measure local prominence around candidate hubs. */
-const HUB_PROMINENCE_PROBE = 0.035
-/** Minimum spacing between same-kind hubs at small and large mountain scales. */
-const HUB_MIN_SEPARATION_SMALL = 0.26
-const HUB_MIN_SEPARATION_LARGE = 0.14
-/** Minimum spacing between auto hubs and any manual/other-kind hub when possible. */
-const HUB_AVOID_SEPARATION = 0.1
-/** Piste flat core radius and outer bank radius, as multiples of half-width. */
-const PISTE_CORE_START = 0.45
-const PISTE_FADE_END = 1.0
-const BANK_INNER_START = 0.94
-const BANK_OUTER_END = 1.68
-/** Small proximity tie-break so overlapping stamps pick the nearest sample. */
-const STAMP_PROXIMITY_BIAS = 0.02
-/** Turn curvature (radians per normalized distance) treated as a full curve boost. */
-const CURVATURE_REFERENCE = 8
-/** Finite-difference probe distance floor for slope/contour probing. */
-const MIN_GRADIENT_PROBE = 0.006
-/** Lattice period matching the noise helpers. */
-const LATTICE_PERIOD = 256
-/** Join disks fill the outer wedge at polyline bends sharper than ~0.35 rad. */
-const SHARP_JOIN_COS_THRESHOLD = Math.cos(0.35)
-/** Precomputed radial weight lookup resolution. */
-const RADIAL_TABLE_SIZE = 1024
-/** Post-carve relaxation passes and blend strength for smooth corridor edges. */
-const CARVE_SMOOTH_PASSES = 2
-const CARVE_SMOOTH_STRENGTH = 0.3
+/** Margins kept from the limits so that later grading cannot cross them. */
+const GRADIENT_MARGIN = 0.8
+const MIN_GRADIENT = 6.8
+const CUT_FILL_SHARE = 0.93
+const TILT_SHARE = 0.8
+/** Keeps limits intact through rounding to 32-bit heights, in metres. */
+const ROUNDING_MARGIN = 0.002
 
-/** Terrain-aware route stepping controls (normalized terrain units). */
-const ROUTE_STEP = 0.011
-const ROUTE_MIN_STEP = 0.006
-const ROUTE_CANDIDATE_COUNT = 11
-const ROUTE_FAN_HALF_ANGLE = 0.52
-const ROUTE_BOUND_MARGIN = 0.002
-const ROUTE_GOAL_STOP_FACTOR = 1.35
-const ROUTE_MIN_STOP_DISTANCE = 0.012
-/** Low-pass sampling radius for steering decisions; filters per-texel noise. */
-const ROUTE_SAMPLE_RADIUS = 0.028
-const ROUTE_CENTER_WEIGHT = 0.4
-/** Distance bands near the top and bottom hubs where lateral weave fades out. */
-const ROUTE_START_LINK_FRACTION = 0.14
-const ROUTE_START_LINK_MIN = 0.035
-const ROUTE_START_LINK_MAX = 0.1
-const ROUTE_END_LINK_FRACTION = 0.24
-const ROUTE_END_LINK_MIN = 0.055
-const ROUTE_END_LINK_MAX = 0.15
-/** Flow-field weights for downhill pull, hub attraction, and contour traverse. */
-const ROUTE_DOWNHILL_WEIGHT = 0.5
-const ROUTE_GOAL_WEIGHT = 0.95
-const ROUTE_END_LINK_GOAL_BOOST = 2.4
-const ROUTE_TRAVERSE_MIN = 0.075
-const ROUTE_LANE_BIAS = 0.4
-const ROUTE_LANE_BIAS_WINDING = 0.14
-const ROUTE_ORGANIC_AMPLITUDE = 0.2
-/** Max contour-bend contribution as a fraction of the primary flow vector. */
-const ROUTE_CONTOUR_STRENGTH = 0.62
-const ROUTE_EDGE_SOFT = 0.065
-const ROUTE_EDGE_FLOW_PUSH = 2.2
-const ROUTE_EDGE_COST = 1.7
-/** Island-mode radial containment (fractions of islandRadius) and water avoidance. */
-const ROUTE_ISLAND_SOFT_START_FRACTION = 0.76
-const ROUTE_ISLAND_PUSH_FRACTION = 0.95
-const ROUTE_ISLAND_HARD_FRACTION = 0.99
-const ROUTE_ISLAND_PUSH_BOOST = 1.5
-const ROUTE_ISLAND_COST = 3.8
-const ROUTE_WATER_DEPTH = 0.006
-const ROUTE_WATER_COST = 4.5
-/** Stall detection that relaxes uphill/steep penalties if a route gets trapped. */
-const ROUTE_ESCAPE_STALL_DISTANCE = 0.06
-const ROUTE_ESCAPE_STALL_WINDOW = 0.1
-const ROUTE_ESCAPE_RECOVERY_STREAK = 12
-const ROUTE_ESCAPE_RECOVERY_RATE = 0.07
-const ROUTE_ESCAPE_LATE_FRACTION = 0.78
-const ROUTE_ESCAPE_LATE_WINDOW = 0.22
-/** Coarse global potential grid and edge-cost weights guiding routes to a hub. */
-const ROUTE_POTENTIAL_GRID = 56
-/** Central-difference stencil, in potential grid cells, for descent guidance. */
-const ROUTE_POTENTIAL_STENCIL = 1.3
-const ROUTE_POTENTIAL_SMOOTH_PASSES = 3
-const ROUTE_PLAN_UPHILL_LINEAR = 1.5
-const ROUTE_PLAN_UPHILL_QUADRATIC = 0.12
-const ROUTE_PLAN_STEEP_LINEAR = 0.06
-const ROUTE_PLAN_STEEP_QUADRATIC = 0.07
-const ROUTE_PLAN_CLIFF_WEIGHT = 0.25
-const ROUTE_PLAN_RIDGE_WEIGHT = 0.35
-const ROUTE_PLAN_EDGE_WEIGHT = 2.5
-const ROUTE_PLAN_ISLAND_WEIGHT = 4
-const ROUTE_PLAN_WATER_WEIGHT = 7
-/** How strongly the local uphill penalty yields when the global aim itself climbs. */
-const ROUTE_NECESSARY_UPHILL_RELIEF = 0.8
-/** Candidate scoring weights. */
-const ROUTE_TURN_WEIGHT = 1.25
-const ROUTE_FLOW_WEIGHT = 0.4
-const ROUTE_GOAL_PROGRESS_WEIGHT = 0.55
-const ROUTE_UPHILL_LINEAR = 2.2
-const ROUTE_UPHILL_QUADRATIC = 5
-const ROUTE_STEEP_LINEAR = 0.05
-const ROUTE_STEEP_QUADRATIC = 0.055
-const ROUTE_CLIFF_WEIGHT = 0.3
-const ROUTE_RIDGE_WEIGHT = 0.45
-/** Extra smoothing passes over the raw steering polyline before resampling. */
-const ROUTE_SMOOTH_PASSES = 3
+const PATH_SPACING = 4
+/** Gaussian smoothing of planned routes, in metres. */
+const PATH_SMOOTHING = 18
+/** Distance over which a route is bent onto the hub it ends at. */
+const END_BEND_LENGTH = 150
+
 /**
- * Packed per-cell scratch layout (32 bits):
- * bits 31..27 run stamp (1..31), bits 26..16 priority (0..2047),
- * bits 15..0 signed quantized delta.
+ * Automatic top hubs: share of the relief they should reach, the least that
+ * will do for runs that cannot start any higher, and spacing.
  */
-const STAMP_SHIFT = 27
-const PRIORITY_SHIFT = 16
-const PRIORITY_MASK = 0x7ff
-const PRIORITY_QUANT_SCALE = 512
-const DELTA_QUANT_SCALE = 32767
-/** Maximum number of distinct run stamps before a scratch buffer reset is needed. */
-const RUN_STAMP_COUNT = 31
-/** Quantized q index scale for the radial lookup table. */
-const RADIAL_TABLE_INDEX_SCALE = (RADIAL_TABLE_SIZE - 1) / BANK_OUTER_END
+const TOP_RELIEF_SHARE = 0.5
+const LOW_TOP_RELIEF_SHARE = 0.25
+const TOP_SPACING = 250
+/** High points closer than this, in metres, count as one mountain. */
+const MOUNTAIN_SPACING = 1800
+/** Elevation a top hub gives up in the ranking for each run it already has. */
+const REUSE_HANDICAP = 150
+/** Hubs this close to one in use should share it: handicap for not doing so. */
+const HUB_NEIGHBOURHOOD = 600
+const CROWDING_HANDICAP = 500
+/** Automatic bottom hubs: share of the relief and height above the valley. */
+const BOTTOM_RELIEF_SHARE = 0.45
+const VALLEY_RADIUS = 500
+const VALLEY_RISE = 90
+/** Final part of a run that is searched for the valley line. */
+const VALLEY_STOP_LENGTH = 120
+/**
+ * Smallest elevation loss of a run, as shares of the relief: long descents are
+ * tried from every top before shorter ones. The last resort is in metres.
+ */
+const DROP_SHARES = [0.45, 0.3, 0.2]
+const MIN_DROP = 150
+/** Terrain with less relief than this, in metres, has no mountain to ski. */
+const MIN_RELIEF = 150
+/** Detours a route may take, as a multiple of the drop left, to end lower. */
+const DESCENT_REWARD = 2.5
+const SHARED_BOTTOM_BONUS = 250
+const CROWDING_COST = 500
 
-interface HubCandidate {
+/** Tops within this distance, in metres, are searched from together. */
+const TOP_GROUP_RADIUS = 700
+/**
+ * How much longer a route may be if its top ranks higher, as a multiple of the
+ * length it takes to lose that height. Above 1, high tops are preferred.
+ */
+const TOP_REWARD = 1.5
+/** Attempts per top hub, each steered away from where the last one failed. */
+const ATTEMPTS_PER_TOP = 3
+const RETRY_RADIUS = 90
+const RETRY_PENALTY = 3
+
+interface Hub extends SkiHub {
+  /** Position in metres. */
+  px: number
+  py: number
+  access: number
+  uses: number
+  /** Slope the first run at this hub gave it. */
+  surface: HubSurface | null
+}
+
+/** A problem with its position in metres, to steer the next attempt away. */
+interface LocatedProblem extends SkiProblem {
   x: number
   y: number
-  height: number
-  score: number
 }
 
-interface CarveScratch {
-  /** Packed `(stamp, priority, signedDelta)` per grid cell; cleared lazily via stamps. */
-  best: Int32Array
-  /** Reused per-run list of grid indices written during the current run. */
-  touched: Int32Array
-  /** Reused per-run snapshot values for the corridor relaxation pass. */
-  nextValues: Float32Array
+interface AcceptedRun {
+  difficulty: SkiDifficulty
+  top: Hub
+  bottom: Hub
+  path: SkiPath
+  widths: Float64Array
+  figures: RunFigures
+  /** Pixels its blending may have changed. */
+  area: PixelWindow
 }
 
-interface RadialProfileTable {
-  piste: Float64Array
-  bank: Float64Array
-  priorityQuant: Uint16Array
-}
-
-function buildRadialProfileTable(): RadialProfileTable {
-  const piste = new Float64Array(RADIAL_TABLE_SIZE)
-  const bank = new Float64Array(RADIAL_TABLE_SIZE)
-  const priorityQuant = new Uint16Array(RADIAL_TABLE_SIZE)
-  for (let i = 0; i < RADIAL_TABLE_SIZE; i++) {
-    const q = (i / (RADIAL_TABLE_SIZE - 1)) * BANK_OUTER_END
-    let pisteWeight = 0
-    if (q <= PISTE_CORE_START) {
-      pisteWeight = 1
-    } else if (q < PISTE_FADE_END) {
-      const t = (q - PISTE_CORE_START) / (PISTE_FADE_END - PISTE_CORE_START)
-      // Quintic smootherstep keeps the corridor shoulder C2-continuous so the
-      // graded piste blends into the mountain without hard bench edges.
-      pisteWeight = 1 - t * t * t * (t * (t * 6 - 15) + 10)
-    }
-    let bankWeight = 0
-    if (q > BANK_INNER_START && q < BANK_OUTER_END) {
-      const bankT = (q - BANK_INNER_START) / (BANK_OUTER_END - BANK_INNER_START)
-      bankWeight = Math.sin(Math.PI * bankT)
-    }
-    const priority =
-      pisteWeight * 1.25 +
-      bankWeight +
-      (1 - q / BANK_OUTER_END) * STAMP_PROXIMITY_BIAS
-    piste[i] = pisteWeight
-    bank[i] = bankWeight
-    priorityQuant[i] = Math.min(
-      PRIORITY_MASK,
-      Math.max(0, Math.round(priority * PRIORITY_QUANT_SCALE)),
-    )
-  }
-  return { piste, bank, priorityQuant }
-}
-
-const RADIAL_PROFILE = buildRadialProfileTable()
-
-export interface SkiCountInput {
-  skiHubMode: SkiHubMode
-  skiMountainScale: number
-  skiManualHubs: readonly SkiManualHub[]
-}
-
-export interface SkiLayoutCounts {
-  topHubs: number
-  bottomHubs: number
-  runs: number
-  manualTop: number
-  manualBottom: number
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return value < min ? min : value > max ? max : value
-}
-
-function smoothstep01(value: number): number {
-  if (value <= 0) {
-    return 0
-  }
-  if (value >= 1) {
-    return 1
-  }
-  return value * value * (3 - 2 * value)
-}
-
-/** Scaled top/bottom hub counts for a mountain scale in [0, 1]. */
-export function getSkiHubTargets(scale: number): { top: number; bottom: number } {
-  const clamped = clamp(scale, 0, 1)
-  const count = Math.round(
-    SKI_MIN_HUBS_PER_KIND + (SKI_MAX_HUBS_PER_KIND - SKI_MIN_HUBS_PER_KIND) * clamped,
-  )
-  return { top: count, bottom: count }
-}
-
-/**
- * Scaled run target for a mountain scale and resolved hub counts.
- *
- * Auto mountains scale from ~6 runs to ~26 runs. Sparse manual hub setups are
- * capped by the number of hub pairs so a single top/bottom pair still gets
- * several runs without exploding into dozens of overlapping lines.
- */
-export function getSkiRunTarget(
-  scale: number,
-  topHubCount: number,
-  bottomHubCount: number,
-): number {
-  if (topHubCount <= 0 || bottomHubCount <= 0) {
-    return 0
-  }
-  const clamped = clamp(scale, 0, 1)
-  const baseRuns = Math.round(SKI_MIN_RUNS + (SKI_MAX_RUNS - SKI_MIN_RUNS) * clamped)
-  const runsPerPair = 5 + Math.round(clamped * 4)
-  const capacity = topHubCount * bottomHubCount * runsPerPair
-  return Math.max(1, Math.min(baseRuns, capacity))
-}
-
-/**
- * Predict the resolved hub and run counts for UI readouts without generating
- * terrain. Mirrors the counts `applySkiSlopes` resolves for each hub mode.
- */
-export function estimateSkiCounts(input: SkiCountInput): SkiLayoutCounts {
-  const targets = getSkiHubTargets(input.skiMountainScale)
-  let manualTop = 0
-  let manualBottom = 0
-  for (const hub of input.skiManualHubs) {
-    if (hub.kind === 'top') {
-      manualTop++
-    } else {
-      manualBottom++
-    }
-  }
-
-  let topHubs: number
-  let bottomHubs: number
-  if (input.skiHubMode === 'auto') {
-    topHubs = targets.top
-    bottomHubs = targets.bottom
-  } else if (input.skiHubMode === 'manual') {
-    topHubs = manualTop
-    bottomHubs = manualBottom
-  } else {
-    topHubs = Math.max(targets.top, manualTop)
-    bottomHubs = Math.max(targets.bottom, manualBottom)
-  }
-
-  return {
-    topHubs,
-    bottomHubs,
-    runs: getSkiRunTarget(input.skiMountainScale, topHubs, bottomHubs),
-    manualTop,
-    manualBottom,
-  }
-}
-
-function createSampleHelpers(data: Float32Array, resolution: number) {
-  const maxIndex = resolution - 1
-
-  function sampleHeight(x: number, y: number): number {
-    const fx = clamp(x, 0, 1) * maxIndex
-    const fy = clamp(y, 0, 1) * maxIndex
-    const x0 = Math.floor(fx)
-    const y0 = Math.floor(fy)
-    const x1 = x0 < maxIndex ? x0 + 1 : maxIndex
-    const y1 = y0 < maxIndex ? y0 + 1 : maxIndex
-    const tx = fx - x0
-    const ty = fy - y0
-    const row0 = y0 * resolution
-    const row1 = y1 * resolution
-    const top = data[row0 + x0] + (data[row0 + x1] - data[row0 + x0]) * tx
-    const bottom = data[row1 + x0] + (data[row1 + x1] - data[row1 + x0]) * tx
-    return top + (bottom - top) * ty
-  }
-
-  return { maxIndex, sampleHeight }
-}
-
-function resolveManualHubs(rawHubs: readonly SkiManualHub[]): SkiHub[] {
-  const usedIds = new Set<string>()
-  const hubs: SkiHub[] = []
-  let topFallback = 1
-  let bottomFallback = 1
-
-  for (const raw of rawHubs) {
-    const kind: SkiHubKind = raw.kind
-    let id = raw.id.trim()
-    if (id === '') {
-      id = kind === 'top' ? `manual-top-${topFallback++}` : `manual-bottom-${bottomFallback++}`
-    }
-    if (usedIds.has(id)) {
-      const base = id
-      let suffix = 2
-      while (usedIds.has(`${base}-${suffix}`)) {
-        suffix++
-      }
-      id = `${base}-${suffix}`
-    }
-    usedIds.add(id)
-    hubs.push({
-      id,
-      kind,
-      x: clamp(raw.x, 0, 1),
-      y: clamp(raw.y, 0, 1),
-      source: 'manual',
-    })
-  }
-
-  return hubs
-}
-
-function buildHubCandidates(
-  params: TerrainParams,
-  sampleHeight: (x: number, y: number) => number,
-): { top: HubCandidate[]; bottom: HubCandidate[] } {
-  const top: HubCandidate[] = []
-  const bottom: HubCandidate[] = []
-  const span = 1 - HUB_MARGIN * 2
-  const islandMode = params.islandMode
-  const islandBorder = params.islandBorderHeight
-  const islandLandLimit = params.islandRadius * 0.95
-  const bottomRingRadius = clamp(
-    params.islandRadius - Math.max(0.04, params.coastalShelfWidth * 0.5 + 0.02),
-    0.18,
-    0.9,
-  )
-
-  for (let gy = 0; gy < HUB_CANDIDATE_GRID; gy++) {
-    const y = HUB_MARGIN + (gy / (HUB_CANDIDATE_GRID - 1)) * span
-    for (let gx = 0; gx < HUB_CANDIDATE_GRID; gx++) {
-      const x = HUB_MARGIN + (gx / (HUB_CANDIDATE_GRID - 1)) * span
-      const height = sampleHeight(x, y)
-      const averageNeighbor =
-        (sampleHeight(x + HUB_PROMINENCE_PROBE, y) +
-          sampleHeight(x - HUB_PROMINENCE_PROBE, y) +
-          sampleHeight(x, y + HUB_PROMINENCE_PROBE) +
-          sampleHeight(x, y - HUB_PROMINENCE_PROBE)) /
-        4
-      const prominence = height - averageNeighbor
-
-      // Peaks and ridges: high elevation plus local prominence.
-      let topScore = height + 0.25 * prominence
-
-      // Low valleys / foothills, preferring low-lying foothill terrain.
-      let bottomScore = 1 - height + 0.25 * (averageNeighbor - height)
-
-      if (islandMode) {
-        const dx = x - 0.5
-        const dy = y - 0.5
-        const radialDistance = 2 * Math.sqrt(dx * dx + dy * dy)
-
-        // Keep auto hubs on the island's land rather than the flat border ring.
-        if (radialDistance > islandLandLimit) {
-          const excess = radialDistance - islandLandLimit
-          const penalty = 0.5 + excess * 6
-          topScore -= penalty
-          bottomScore -= penalty
-        }
-        const aboveBorder = height - islandBorder
-        if (aboveBorder <= 1e-5) {
-          // Flat border land (or a bay below the shoreline) is not a ski hub site.
-          topScore -= 1.2
-          bottomScore -= 1.5
-        } else if (aboveBorder < 0.05) {
-          // Avoid foothill hubs hugging the shoreline shelf where nearest
-          // texels still belong to the pinned border ring.
-          bottomScore -= (0.05 - aboveBorder) * 22
-        }
-
-        const radialBonus = Math.max(
-          0,
-          1 - Math.abs(radialDistance - bottomRingRadius) / 0.24,
-        )
-        bottomScore += radialBonus * 0.2
-      }
-
-      top.push({ x, y, height, score: topScore })
-      bottom.push({ x, y, height, score: bottomScore })
-    }
-  }
-
-  return { top, bottom }
-}
-
-function pickAutoHubs(
-  candidates: readonly HubCandidate[],
-  kind: SkiHubKind,
-  count: number,
-  avoid: readonly SkiHub[],
-  minSeparation: number,
-  random: () => number,
-  nextAutoId: () => string,
-): SkiHub[] {
-  if (count <= 0) {
-    return []
-  }
-
-  const jitter = new Float64Array(candidates.length)
-  for (let i = 0; i < candidates.length; i++) {
-    jitter[i] = (random() - 0.5) * 0.025
-  }
-
-  const selected: SkiHub[] = []
-  const used = new Uint8Array(candidates.length)
-  let separation = minSeparation
-  let avoidSeparation = HUB_AVOID_SEPARATION
-
-  for (let slot = 0; slot < count; slot++) {
-    let bestIndex = -1
-    let bestScore = -Infinity
-
-    for (let attempt = 0; attempt < 12 && bestIndex < 0; attempt++) {
-      for (let i = 0; i < candidates.length; i++) {
-        if (used[i] === 1) {
-          continue
-        }
-        const candidate = candidates[i]
-        let blocked = false
-
-        if (separation > 0) {
-          for (const hub of selected) {
-            const dx = candidate.x - hub.x
-            const dy = candidate.y - hub.y
-            if (dx * dx + dy * dy < separation * separation) {
-              blocked = true
-              break
-            }
-          }
-        }
-
-        if (!blocked && avoidSeparation > 0) {
-          for (const hub of avoid) {
-            const dx = candidate.x - hub.x
-            const dy = candidate.y - hub.y
-            if (dx * dx + dy * dy < avoidSeparation * avoidSeparation) {
-              blocked = true
-              break
-            }
-          }
-        }
-
-        if (blocked) {
-          continue
-        }
-
-        const score = candidate.score + jitter[i]
-        if (score > bestScore) {
-          bestScore = score
-          bestIndex = i
-        }
-      }
-
-      if (bestIndex < 0) {
-        separation *= 0.55
-        avoidSeparation *= 0.55
-        if (separation < 0.012) {
-          separation = 0
-        }
-        if (avoidSeparation < 0.012) {
-          avoidSeparation = 0
-        }
-      }
-    }
-
-    if (bestIndex < 0) {
-      // All candidates are used; extremely unlikely with a 40x40 grid.
-      break
-    }
-
-    used[bestIndex] = 1
-    const candidate = candidates[bestIndex]
-    selected.push({
-      id: nextAutoId(),
-      kind,
-      x: candidate.x,
-      y: candidate.y,
-      source: 'auto',
-    })
-  }
-
-  return selected
-}
-
-function resolveHubs(
-  params: TerrainParams,
-  sampleHeight: (x: number, y: number) => number,
-  random: () => number,
-): { topHubs: SkiHub[]; bottomHubs: SkiHub[] } {
-  const targets = getSkiHubTargets(params.skiMountainScale)
-  const manualHubs = params.skiHubMode === 'auto' ? [] : resolveManualHubs(params.skiManualHubs)
-  const manualTop = manualHubs.filter((hub) => hub.kind === 'top')
-  const manualBottom = manualHubs.filter((hub) => hub.kind === 'bottom')
-
-  if (params.skiHubMode === 'manual') {
-    return { topHubs: manualTop, bottomHubs: manualBottom }
-  }
-
-  const candidates = buildHubCandidates(params, sampleHeight)
-  const minSeparation =
-    HUB_MIN_SEPARATION_SMALL +
-    (HUB_MIN_SEPARATION_LARGE - HUB_MIN_SEPARATION_SMALL) * clamp(params.skiMountainScale, 0, 1)
-
-  let autoTopCount = targets.top
-  let autoBottomCount = targets.bottom
-  if (params.skiHubMode === 'hybrid') {
-    autoTopCount = Math.max(0, targets.top - manualTop.length)
-    autoBottomCount = Math.max(0, targets.bottom - manualBottom.length)
-  }
-
-  let topCounter = 1
-  let bottomCounter = 1
-  const nextTopId = () => `auto-top-${topCounter++}`
-  const nextBottomId = () => `auto-bottom-${bottomCounter++}`
-
-  const autoTop = pickAutoHubs(
-    candidates.top,
-    'top',
-    autoTopCount,
-    manualHubs,
-    minSeparation,
-    random,
-    nextTopId,
-  )
-  const topHubs = params.skiHubMode === 'hybrid' ? [...manualTop, ...autoTop] : autoTop
-
-  const avoidBottom: SkiHub[] = [...manualBottom, ...topHubs]
-  const autoBottom = pickAutoHubs(
-    candidates.bottom,
-    'bottom',
-    autoBottomCount,
-    avoidBottom,
-    minSeparation,
-    random,
-    nextBottomId,
-  )
-  const bottomHubs =
-    params.skiHubMode === 'hybrid' ? [...manualBottom, ...autoBottom] : autoBottom
-
-  return { topHubs, bottomHubs }
-}
-
-/**
- * Sample a low-pass terrain field at a normalized point.
- *
- * Output layout: `[dh/dx, dh/dy, averageNeighbor - center, smoothedHeight]`.
- * The 5-tap cross filters per-texel noise so steering reacts to broad terrain
- * features (ridge shoulders, bowls, cliffs) instead of high-frequency jitter.
- * `convexity` is positive on ridge crests / knife edges and negative in bowls.
- */
-function sampleSmoothField(
-  sampleHeight: (x: number, y: number) => number,
-  x: number,
-  y: number,
-  radius: number,
-  out: Float64Array,
-): void {
-  const center = sampleHeight(x, y)
-  const east = sampleHeight(x + radius, y)
-  const west = sampleHeight(x - radius, y)
-  const south = sampleHeight(x, y + radius)
-  const north = sampleHeight(x, y - radius)
-  out[0] = (east - west) / (2 * radius)
-  out[1] = (south - north) / (2 * radius)
-  const average = (east + west + south + north) * 0.25
-  out[2] = average - center
-  out[3] = ROUTE_CENTER_WEIGHT * center + (1 - ROUTE_CENTER_WEIGHT) * average
-}
-
-/** Shortest signed angular difference from `from` to `to`, in radians. */
-function angleDifference(to: number, from: number): number {
-  let delta = to - from
-  while (delta > Math.PI) {
-    delta -= Math.PI * 2
-  }
-  while (delta < -Math.PI) {
-    delta += Math.PI * 2
-  }
-  return delta
-}
-
-/**
- * Reusable coarse terrain grid used to compute a global cost-to-goal potential
- * for each bottom hub. Steering follows the negative gradient of this field so
- * routes pick the least-cost descent corridor between hubs instead of getting
- * trapped in local hollows or choosing a fall line that dead-ends in a basin.
- */
-interface RoutePlanner {
-  gridSize: number
-  nodeCount: number
-  heights: Float64Array
-  slopes: Float64Array
-  ridges: Float64Array
-  radials: Float64Array
-  rawHeights: Float64Array
-  dist: Float64Array
-  heapNodes: Int32Array
-  heapCosts: Float64Array
-}
-
-export function createRoutePlanner(
-  params: TerrainParams,
-  sampleHeight: (x: number, y: number) => number,
-  resolution: number,
-): RoutePlanner {
-  const gridSize = ROUTE_POTENTIAL_GRID
-  const nodeCount = gridSize * gridSize
-  const heights = new Float64Array(nodeCount)
-  const slopes = new Float64Array(nodeCount)
-  const ridges = new Float64Array(nodeCount)
-  const radials = new Float64Array(nodeCount)
-  const rawHeights = new Float64Array(nodeCount)
-  const probe = Math.max(ROUTE_SAMPLE_RADIUS, 1.25 / Math.max(resolution - 1, 1))
-  const field = new Float64Array(4)
-  const scale = gridSize - 1
-
-  for (let row = 0; row < gridSize; row++) {
-    const y = row / scale
-    for (let col = 0; col < gridSize; col++) {
-      const x = col / scale
-      const index = row * gridSize + col
-      sampleSmoothField(sampleHeight, x, y, probe, field)
-      heights[index] = field[3]
-      slopes[index] = Math.sqrt(field[0] * field[0] + field[1] * field[1])
-      ridges[index] = Math.max(0, field[2]) / probe
-      radials[index] = 2 * Math.hypot(x - 0.5, y - 0.5)
-      rawHeights[index] = sampleHeight(x, y)
-    }
-  }
-
-  const heapCapacity = nodeCount * 8 + 8
-  void params
-  return {
-    gridSize,
-    nodeCount,
-    heights,
-    slopes,
-    ridges,
-    radials,
-    rawHeights,
-    dist: new Float64Array(nodeCount),
-    heapNodes: new Int32Array(heapCapacity),
-    heapCosts: new Float64Array(heapCapacity),
-  }
-}
-
-/**
- * Compute the cost-to-goal potential for one bottom hub over the coarse grid.
- *
- * Edges are directional: descending along a comfortable slope is cheap, while
- * uphill climbs, cliff-steep descents, sharp ridge crests, borders, island
- * water, and steep cross-slopes add cost. Costs are always finite for
- * reachable land nodes, so a hub over a ridge stays connected via the cheapest
- * saddle. Returns a freshly allocated potential array (cost per grid node).
- */
-export function computeRoutePotential(
-  planner: RoutePlanner,
-  params: TerrainParams,
-  bottom: SkiHub,
-  islandActive: boolean,
-): Float64Array {
-  const gridSize = planner.gridSize
-  const scale = gridSize - 1
-  const dist = planner.dist
-  const heapNodes = planner.heapNodes
-  const heapCosts = planner.heapCosts
-  const heights = planner.heights
-  const slopes = planner.slopes
-  const ridges = planner.ridges
-  const radials = planner.radials
-  const rawHeights = planner.rawHeights
-  dist.fill(Infinity)
-
-  const baseSteepness = params.skiBaseSteepness
-  const comfortRate = 0.9 + 2.1 * baseSteepness
-  const cliffLimit = 6.8 + 1.4 * baseSteepness
-  const islandSoftStart = params.islandRadius * ROUTE_ISLAND_SOFT_START_FRACTION
-  const islandHardLimit = params.islandRadius * ROUTE_ISLAND_HARD_FRACTION
-  const islandBorder = params.islandBorderHeight
-  const applyIsland = params.islandMode
-  const diagonalStep = Math.SQRT2 / scale
-  const straightStep = 1 / scale
-
-  const sourceCol = clamp(Math.round(bottom.x * scale), 0, scale)
-  const sourceRow = clamp(Math.round(bottom.y * scale), 0, scale)
-  const source = sourceRow * gridSize + sourceCol
-  dist[source] = 0
-
-  let heapSize = 1
-  heapNodes[0] = source
-  heapCosts[0] = 0
-
-  function heapPush(node: number, cost: number): void {
-    let index = heapSize++
-    heapNodes[index] = node
-    heapCosts[index] = cost
-    while (index > 0) {
-      const parent = (index - 1) >> 1
-      if (heapCosts[parent] <= cost) {
-        break
-      }
-      heapNodes[index] = heapNodes[parent]
-      heapCosts[index] = heapCosts[parent]
-      index = parent
-    }
-    heapNodes[index] = node
-    heapCosts[index] = cost
-  }
-
-  function heapPop(): number {
-    const top = heapNodes[0]
-    heapSize--
-    if (heapSize > 0) {
-      const lastNode = heapNodes[heapSize]
-      const lastCost = heapCosts[heapSize]
-      let index = 0
-      for (;;) {
-        const left = index * 2 + 1
-        if (left >= heapSize) {
-          break
-        }
-        const right = left + 1
-        let child = left
-        if (right < heapSize && heapCosts[right] < heapCosts[left]) {
-          child = right
-        }
-        if (heapCosts[child] >= lastCost) {
-          break
-        }
-        heapNodes[index] = heapNodes[child]
-        heapCosts[index] = heapCosts[child]
-        index = child
-      }
-      heapNodes[index] = lastNode
-      heapCosts[index] = lastCost
-    }
-    return top
-  }
-
-  // Relaxation must evaluate the directed cost of stepping FROM the neighbour
-  // TO the popped node (the node closer to the goal).
-  function edgeFactor(from: number, to: number, stepLen: number): number {
-    const dh = heights[to] - heights[from]
-    const grade = dh / stepLen
-    let factor = 1
-    if (grade > 0) {
-      factor +=
-        ROUTE_PLAN_UPHILL_LINEAR * grade +
-        ROUTE_PLAN_UPHILL_QUADRATIC * grade * grade
-    } else {
-      const excess = -grade - comfortRate
-      if (excess > 0) {
-        factor +=
-          ROUTE_PLAN_STEEP_LINEAR * excess +
-          ROUTE_PLAN_STEEP_QUADRATIC * excess * excess
-      }
-    }
-    const cliffExcess = slopes[from] - cliffLimit
-    if (cliffExcess > 0) {
-      factor += ROUTE_PLAN_CLIFF_WEIGHT * cliffExcess * cliffExcess
-    }
-    const ridge = ridges[from]
-    if (ridge > 0) {
-      factor += ROUTE_PLAN_RIDGE_WEIGHT * ridge
-    }
-    const toX = to % gridSize
-    const toY = (to - toX) / gridSize
-    const edgeDistance = Math.min(
-      toX / scale,
-      1 - toX / scale,
-      toY / scale,
-      1 - toY / scale,
-    )
-    if (edgeDistance < ROUTE_EDGE_SOFT) {
-      const edgeT = (ROUTE_EDGE_SOFT - edgeDistance) / ROUTE_EDGE_SOFT
-      factor += ROUTE_PLAN_EDGE_WEIGHT * edgeT * edgeT
-    }
-    if (applyIsland) {
-      if (islandActive) {
-        const radial = radials[to]
-        if (radial > islandHardLimit) {
-          return Infinity
-        }
-        const islandT = clamp(
-          (radial - islandSoftStart) /
-            Math.max(islandHardLimit - islandSoftStart, 1e-6),
-          0,
-          1,
-        )
-        factor += ROUTE_PLAN_ISLAND_WEIGHT * islandT * islandT
-      }
-      if (rawHeights[to] - islandBorder < ROUTE_WATER_DEPTH) {
-        factor += ROUTE_PLAN_WATER_WEIGHT
-      }
-    }
-    return factor
-  }
-
-  while (heapSize > 0) {
-    const current = heapPop()
-    const currentCost = dist[current]
-    const currentRow = Math.floor(current / gridSize)
-    const currentCol = current - currentRow * gridSize
-
-    for (let dy = -1; dy <= 1; dy++) {
-      const row = currentRow + dy
-      if (row < 0 || row >= gridSize) {
-        continue
-      }
-      for (let dx = -1; dx <= 1; dx++) {
-        if (dx === 0 && dy === 0) {
-          continue
-        }
-        const col = currentCol + dx
-        if (col < 0 || col >= gridSize) {
-          continue
-        }
-        const neighbour = row * gridSize + col
-        const stepLen = dx !== 0 && dy !== 0 ? diagonalStep : straightStep
-        const factor = edgeFactor(neighbour, current, stepLen)
-        if (!Number.isFinite(factor)) {
-          continue
-        }
-        const candidate = currentCost + factor * stepLen
-        if (candidate < dist[neighbour]) {
-          dist[neighbour] = candidate
-          heapPush(neighbour, candidate)
-        }
-      }
-    }
-  }
-
-  // Smooth the piecewise-linear cost field so its finite-difference gradient
-  // does not snap back and forth across creases between competing valleys.
-  const nodeCount = gridSize * gridSize
-  let current = dist.slice()
-  let scratch = new Float64Array(nodeCount)
-  for (let pass = 0; pass < ROUTE_POTENTIAL_SMOOTH_PASSES; pass++) {
-    for (let row = 0; row < gridSize; row++) {
-      for (let col = 0; col < gridSize; col++) {
-        const index = row * gridSize + col
-        if (!Number.isFinite(current[index])) {
-          scratch[index] = current[index]
-          continue
-        }
-        let sum = 0
-        let weightSum = 0
-        for (let dy = -1; dy <= 1; dy++) {
-          const rs = row + dy
-          if (rs < 0 || rs >= gridSize) {
-            continue
-          }
-          const rowWeight = dy === 0 ? 2 : 1
-          for (let dx = -1; dx <= 1; dx++) {
-            const cs = col + dx
-            if (cs < 0 || cs >= gridSize) {
-              continue
-            }
-            const value = current[rs * gridSize + cs]
-            if (!Number.isFinite(value)) {
-              continue
-            }
-            const weight = rowWeight * (dx === 0 ? 2 : 1)
-            sum += value * weight
-            weightSum += weight
-          }
-        }
-        scratch[index] = weightSum > 0 ? sum / weightSum : current[index]
-      }
-    }
-    const swap = current
-    current = scratch
-    scratch = swap
-  }
-  return current
-}
-
-/**
- * Bilinearly sample the cost-to-goal potential at a normalized point, returning
- * NaN if any surrounding node is unreachable.
- */
-function samplePotential(
-  potential: Float64Array,
-  gridSize: number,
-  x: number,
-  y: number,
-): number {
-  const scale = gridSize - 1
-  const gx = clamp(x, 0, 1) * scale
-  const gy = clamp(y, 0, 1) * scale
-  let col = Math.floor(gx)
-  let row = Math.floor(gy)
-  if (col > scale - 1) col = scale - 1
-  if (row > scale - 1) row = scale - 1
-  const tx = gx - col
-  const ty = gy - row
-  const row0 = row * gridSize
-  const row1 = row0 + gridSize
-  const p00 = potential[row0 + col]
-  const p10 = potential[row0 + col + 1]
-  const p01 = potential[row1 + col]
-  const p11 = potential[row1 + col + 1]
-  if (
-    !Number.isFinite(p00) ||
-    !Number.isFinite(p10) ||
-    !Number.isFinite(p01) ||
-    !Number.isFinite(p11)
-  ) {
-    return Number.NaN
-  }
+function windowsOverlap(a: PixelWindow, b: PixelWindow): boolean {
   return (
-    p00 * (1 - tx) * (1 - ty) +
-    p10 * tx * (1 - ty) +
-    p01 * (1 - tx) * ty +
-    p11 * tx * ty
+    a.column < b.column + b.width && b.column < a.column + a.width &&
+    a.row < b.row + b.height && b.row < a.row + a.height
   )
 }
 
-/**
- * Sample the descent direction of the cost-to-goal potential with a wide
- * central-difference stencil across the coarse grid. The wider stencil blends
- * across the piecewise-linear creases of the grid potential so the guidance
- * heading turns smoothly instead of snapping between competing valleys.
- */
-function samplePotentialDirection(
-  potential: Float64Array,
-  gridSize: number,
-  x: number,
-  y: number,
-  out: Float64Array,
-): boolean {
-  const h = ROUTE_POTENTIAL_STENCIL / (gridSize - 1)
-  const cxHigh = samplePotential(potential, gridSize, x + h, y)
-  const cxLow = samplePotential(potential, gridSize, x - h, y)
-  const cyHigh = samplePotential(potential, gridSize, x, y + h)
-  const cyLow = samplePotential(potential, gridSize, x, y - h)
-  if (
-    !Number.isFinite(cxHigh) ||
-    !Number.isFinite(cxLow) ||
-    !Number.isFinite(cyHigh) ||
-    !Number.isFinite(cyLow)
-  ) {
-    return false
-  }
-  const gx = (cxHigh - cxLow) / (2 * h)
-  const gy = (cyHigh - cyLow) / (2 * h)
-  const length = Math.sqrt(gx * gx + gy * gy)
-  if (!(length > 1e-12)) {
-    return false
-  }
-  out[0] = -gx / length
-  out[1] = -gy / length
-  return true
+export function countRequestedRuns(
+  params: Pick<TerrainParams, 'skiEasyRuns' | 'skiIntermediateRuns' | 'skiHardRuns'>,
+): number {
+  return params.skiEasyRuns + params.skiIntermediateRuns + params.skiHardRuns
 }
 
-/**
- * Trace a least-cost route from a top hub to a bottom hub across the coarse
- * potential grid, returning normalized waypoints with the exact hubs as
- * endpoints. Greedy descent along the cost-to-goal potential is guaranteed to
- * terminate at the hub because every reachable node has a strictly cheaper
- * neighbour; the coarse corners are smoothed later during run construction.
- * Returns null if the hubs are not reachable on the grid.
- */
-export function extractRoutePath(
-  potential: Float64Array,
-  gridSize: number,
-  top: SkiHub,
-  bottom: SkiHub,
-): { xs: Float64Array; ys: Float64Array } | null {
-  const scale = gridSize - 1
-  const nodeCount = gridSize * gridSize
-  const startCol = clamp(Math.round(top.x * scale), 0, scale)
-  const startRow = clamp(Math.round(top.y * scale), 0, scale)
-  const goalCol = clamp(Math.round(bottom.x * scale), 0, scale)
-  const goalRow = clamp(Math.round(bottom.y * scale), 0, scale)
-  let col = startCol
-  let row = startRow
-  const xs = new Float64Array(nodeCount + 2)
-  const ys = new Float64Array(nodeCount + 2)
-  let count = 0
-  xs[count] = top.x
-  ys[count] = top.y
-  count++
-  const visited = new Uint8Array(nodeCount)
-  for (let guard = 0; guard < nodeCount * 2; guard++) {
-    const index = row * gridSize + col
-    if (visited[index]) {
-      return null
-    }
-    visited[index] = 1
-    if (col === goalCol && row === goalRow) {
-      break
-    }
-    const currentCost = potential[index]
-    if (!Number.isFinite(currentCost)) {
-      return null
-    }
-    let bestCost = currentCost
-    let bestCol = col
-    let bestRow = row
-    let bestTie = Infinity
-    for (let dy = -1; dy <= 1; dy++) {
-      const nextRow = row + dy
-      if (nextRow < 0 || nextRow >= gridSize) {
-        continue
-      }
-      for (let dx = -1; dx <= 1; dx++) {
-        if (dx === 0 && dy === 0) {
-          continue
-        }
-        const nextCol = col + dx
-        if (nextCol < 0 || nextCol >= gridSize) {
-          continue
-        }
-        const nextIndex = nextRow * gridSize + nextCol
-        const cost = potential[nextIndex]
-        if (!Number.isFinite(cost)) {
-          continue
-        }
-        // Prefer the cheapest neighbour; break near-ties toward the hub so
-        // flat saddles still produce a direct, tidy trace.
-        const tie =
-          Math.hypot(goalCol - nextCol, goalRow - nextRow) * 1e-6
-        if (cost + tie < bestCost + bestTie - 1e-12) {
-          bestCost = cost
-          bestCol = nextCol
-          bestRow = nextRow
-          bestTie = tie
-        }
+/** Requested runs in the order they are made, alternating difficulties. */
+function listRequests(params: TerrainParams): SkiDifficulty[] {
+  const left = {
+    easy: params.skiEasyRuns,
+    intermediate: params.skiIntermediateRuns,
+    hard: params.skiHardRuns,
+  }
+  const requests: SkiDifficulty[] = []
+  while (left.easy + left.intermediate + left.hard > 0) {
+    for (const difficulty of DIFFICULTIES) {
+      if (left[difficulty] > 0) {
+        left[difficulty]--
+        requests.push(difficulty)
       }
     }
-    if (bestCol === col && bestRow === row) {
-      return null
-    }
-    col = bestCol
-    row = bestRow
-    xs[count] = col / scale
-    ys[count] = row / scale
-    count++
   }
-  xs[count] = bottom.x
-  ys[count] = bottom.y
-  count++
-  return { xs: xs.slice(0, count), ys: ys.slice(0, count) }
+  return requests
 }
 
-/**
- * Build a terrain-aware downhill run centerline from a top hub to a bottom hub.
- *
- * A smoothed flow field combines the local downhill gradient, attraction to the
- * bottom hub, and a contour/traverse bias driven by `skiWinding` and seeded
- * per-run waves. At each step a narrow fan of headings around that flow is
- * scored using the smoothed terrain: uphill climbs, cliff-steep descents, and
- * knife-edge ridge crests are penalised, while hub progress and heading
- * continuity are rewarded. Runs therefore follow fall lines on gentle terrain,
- * traverse or switchback across steep faces, and keep clean convergence zones
- * at both hubs. If a route stalls in a bowl or saddle, a gradual escape ramp
- * relaxes the uphill/cliff penalties so it can still reach the bottom hub.
- * The raw steering polyline is corner-smoothed and arc-length resampled to
- * `PATH_POINT_COUNT` points with exact hub endpoints.
- */
-function buildRunPath(
-  top: SkiHub,
-  bottom: SkiHub,
-  params: TerrainParams,
-  random: () => number,
-  permutation: Uint8Array,
-  laneIndex: number,
-  sampleHeight: (x: number, y: number) => number,
-  resolution: number,
-  potential: Float64Array | null,
-): { xs: Float64Array; ys: Float64Array } {
-  const xs = new Float64Array(PATH_POINT_COUNT)
-  const ys = new Float64Array(PATH_POINT_COUNT)
-  const dxGoal = bottom.x - top.x
-  const dyGoal = bottom.y - top.y
-  const straightLength = Math.sqrt(dxGoal * dxGoal + dyGoal * dyGoal)
-
-  if (straightLength < 1e-6) {
-    for (let i = 0; i < PATH_POINT_COUNT; i++) {
-      xs[i] = top.x
-      ys[i] = top.y
+/** Smallest value within `radius` cells along rows and columns. */
+function minimumAround(values: Float32Array, count: number, radius: number): Float32Array {
+  const rows = new Float32Array(values.length)
+  const result = new Float32Array(values.length)
+  for (const [source, out, along, line] of [
+    [values, rows, 1, count],
+    [rows, result, count, 1],
+  ] as const) {
+    for (let a = 0; a < count; a++) {
+      for (let b = 0; b < count; b++) {
+        let minimum = Infinity
+        for (let k = Math.max(0, b - radius); k <= Math.min(count - 1, b + radius); k++) {
+          minimum = Math.min(minimum, source[a * line + k * along])
+        }
+        out[a * line + b * along] = minimum
+      }
     }
-    return { xs, ys }
   }
+  return result
+}
 
-  const winding = params.skiWinding
-  const baseSteepness = params.skiBaseSteepness
-  const dirGoalX = dxGoal / straightLength
-  const dirGoalY = dyGoal / straightLength
+interface Relief {
+  base: number
+  range: number
+  valley: Float32Array
+}
 
-  const hTop = sampleHeight(top.x, top.y)
-  const hBottom = sampleHeight(bottom.x, bottom.y)
-  const overallDrop = Math.max(0, hTop - hBottom)
-  const averageGrade = overallDrop / Math.max(straightLength, 0.05)
-  const overallSteep = smoothstep01(clamp((averageGrade - 0.6) / 5.5, 0, 1))
-
-  // Seeded per-run traits. The draw count is fixed so runs sharing hubs stay
-  // deterministic and diversified; alternating the base lane side by run index
-  // spreads sibling runs across both sides of the fall line.
-  const phase = random() * Math.PI * 2
-  const laneFlip = random() < 0.36 ? -1 : 1
-  const laneSign = (laneIndex % 2 === 0 ? 1 : -1) * laneFlip
-  const waveJitter = 0.82 + random() * 0.36
-  const waveCycles = 0.9 + random() * 0.45 + winding * (1.25 + 0.35 * overallSteep)
-  const noiseOffsetX = random() * LATTICE_PERIOD
-  const noiseOffsetY = random() * LATTICE_PERIOD
-  const progressJitter = 0.95 + random() * 0.1
-
-  const stepLen = clamp(straightLength / 52, ROUTE_MIN_STEP, ROUTE_STEP)
-  const probe = Math.max(ROUTE_SAMPLE_RADIUS, 1.25 / Math.max(resolution - 1, 1))
-  const startLink = clamp(
-    straightLength * ROUTE_START_LINK_FRACTION,
-    ROUTE_START_LINK_MIN,
-    ROUTE_START_LINK_MAX,
-  )
-  const endLink = clamp(
-    straightLength * ROUTE_END_LINK_FRACTION,
-    ROUTE_END_LINK_MIN,
-    ROUTE_END_LINK_MAX,
-  )
-  const estimatedPathLength =
-    Math.max(straightLength, 0.05) * (1 + winding * (0.68 + 0.55 * overallSteep))
-  const comfortRate = 0.9 + 2.1 * baseSteepness
-  const cliffLimit = 6.8 + 1.4 * baseSteepness
-  const stopDistance = Math.max(
-    stepLen * ROUTE_GOAL_STOP_FACTOR,
-    ROUTE_MIN_STOP_DISTANCE,
-  )
-
-  // Island containment only applies when both hubs already sit on island
-  // land; manual hubs placed outside the island are left unconstrained.
-  const islandConstrained =
-    params.islandMode &&
-    2 * Math.hypot(top.x - 0.5, top.y - 0.5) <= params.islandRadius + 0.012 &&
-    2 * Math.hypot(bottom.x - 0.5, bottom.y - 0.5) <= params.islandRadius + 0.012
-  const islandSoftStart = params.islandRadius * ROUTE_ISLAND_SOFT_START_FRACTION
-  const islandPushEnd = params.islandRadius * ROUTE_ISLAND_PUSH_FRACTION
-  const islandHardLimit = params.islandRadius * ROUTE_ISLAND_HARD_FRACTION
-  const islandBorder = params.islandBorderHeight
-
-  const plannedSteps = Math.max(
-    24,
-    Math.ceil(
-      Math.max(estimatedPathLength * 1.9, straightLength * 2.4) / stepLen,
+function measureRelief(grid: RouteGrid): Relief {
+  const sorted = grid.heights.slice().sort()
+  const base = sorted[Math.floor((sorted.length - 1) * 0.01)]
+  return {
+    base,
+    range: sorted[sorted.length - 1] - base,
+    valley: minimumAround(
+      grid.heights,
+      grid.count,
+      Math.max(1, Math.round(VALLEY_RADIUS / grid.spacing)),
     ),
-  )
-  const lateEscapeStart = Math.ceil(plannedSteps * ROUTE_ESCAPE_LATE_FRACTION)
-  const lateEscapeWindow = Math.max(12, Math.ceil(plannedSteps * ROUTE_ESCAPE_LATE_WINDOW))
-  const maxSteps =
-    plannedSteps + Math.ceil((straightLength * 1.7) / stepLen) + 180
+  }
+}
 
-  const rawX = new Float64Array(maxSteps + 4)
-  const rawY = new Float64Array(maxSteps + 4)
-  rawX[0] = top.x
-  rawY[0] = top.y
-  let rawCount = 1
-
-  const fieldNow = new Float64Array(4)
-  const fieldNext = new Float64Array(4)
-  const potentialDir = new Float64Array(2)
-
-  let x = top.x
-  let y = top.y
-  let travelled = 0
-  let headingAngle = Math.atan2(dirGoalY, dirGoalX)
-  let hasHeading = false
-  let bestRemaining = straightLength
-  let distanceSinceProgress = 0
-  let progressStreak = 0
-  let escape = 0
-
-  for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
-    const toGoalX = bottom.x - x
-    const toGoalY = bottom.y - y
-    const remaining = Math.sqrt(toGoalX * toGoalX + toGoalY * toGoalY)
-    if (remaining <= stopDistance) {
-      break
-    }
-
-    // Track progress toward the hub by travelled distance rather than per-step
-    // straight-line progress, so legitimate contour traverses do not count as
-    // stalls. If real distance passes without getting closer to the hub, relax
-    // uphill/steep penalties; once sustained progress resumes, ease them back.
-    if (remaining < bestRemaining - stepLen * 0.15) {
-      bestRemaining = remaining
-      distanceSinceProgress = 0
-      progressStreak++
-      if (progressStreak >= ROUTE_ESCAPE_RECOVERY_STREAK && escape > 0) {
-        escape = Math.max(0, escape - ROUTE_ESCAPE_RECOVERY_RATE)
+/** High points spread over the map, highest first. */
+function findTopHubs(
+  grid: RouteGrid,
+  relief: Relief,
+  margin: number,
+  size: number,
+  isLand: (x: number, y: number) => boolean,
+  taken: readonly Hub[],
+): { px: number; py: number }[] {
+  const { count, spacing, heights } = grid
+  const threshold = relief.base + relief.range * LOW_TOP_RELIEF_SHARE
+  const candidates: number[] = []
+  for (let i = 0; i < heights.length; i++) {
+    const x = (i % count) * spacing
+    const y = Math.floor(i / count) * spacing
+    if (heights[i] < threshold || x < margin || y < margin) continue
+    if (x > size - margin || y > size - margin || !isLand(x, y)) continue
+    candidates.push(i)
+  }
+  candidates.sort((a, b) => heights[b] - heights[a] || a - b)
+  const near = new Uint8Array(heights.length)
+  const reach = Math.ceil(TOP_SPACING / spacing)
+  const occupy = (px: number, py: number) => {
+    const row = Math.round(py / spacing)
+    const column = Math.round(px / spacing)
+    for (let r = Math.max(0, row - reach); r <= Math.min(count - 1, row + reach); r++) {
+      for (let c = Math.max(0, column - reach); c <= Math.min(count - 1, column + reach); c++) {
+        if (Math.hypot(c * spacing - px, r * spacing - py) < TOP_SPACING) near[r * count + c] = 1
       }
-    } else {
-      distanceSinceProgress += stepLen
-      progressStreak = 0
     }
-    const stallEscape = smoothstep01(
-      clamp(
-        (distanceSinceProgress - ROUTE_ESCAPE_STALL_DISTANCE) /
-          ROUTE_ESCAPE_STALL_WINDOW,
-        0,
-        1,
-      ),
-    )
-    const lateEscape = smoothstep01(
-      clamp((stepIndex - lateEscapeStart) / lateEscapeWindow, 0, 1),
-    )
-    if (stallEscape > escape) escape = stallEscape
-    if (lateEscape > escape) escape = lateEscape
+  }
+  for (const hub of taken) occupy(hub.px, hub.py)
+  const found: { px: number; py: number }[] = []
+  for (const i of candidates) {
+    if (near[i] !== 0) continue
+    const px = (i % count) * spacing
+    const py = Math.floor(i / count) * spacing
+    found.push({ px, py })
+    occupy(px, py)
+  }
+  return found
+}
 
-    const startLinkT = 1 - smoothstep01(clamp(travelled / startLink, 0, 1))
-    const endLinkT = 1 - smoothstep01(clamp(remaining / endLink, 0, 1))
-    const wanderFade =
-      (1 - 0.9 * startLinkT) * (1 - 0.88 * endLinkT) * (1 - 0.93 * escape)
+interface Mountain {
+  px: number
+  py: number
+  runs: number
+}
 
-    sampleSmoothField(sampleHeight, x, y, probe, fieldNow)
-    const hNow = fieldNow[3]
-    const slopeNow = Math.sqrt(fieldNow[0] * fieldNow[0] + fieldNow[1] * fieldNow[1])
-    let downX = dirGoalX
-    let downY = dirGoalY
-    if (slopeNow > 1e-6) {
-      downX = -fieldNow[0] / slopeNow
-      downY = -fieldNow[1] / slopeNow
+/** A top hub in use or placed by hand, or a free spot that may become one. */
+interface Top {
+  px: number
+  py: number
+  hub: Hub | null
+  mountain: Mountain
+  /** Difficulties and rounds, see `Round`, that no run could be made for. */
+  exhausted: Set<string>
+  /** Difficulties a way down has been found for, however short. */
+  passable: Set<SkiDifficulty>
+}
+
+/** One round of trying all tops for a run. */
+interface Round {
+  name: string
+  minDrop: number
+  /** Accept only runs that use a hub placed by hand that has none yet. */
+  placedOnly: boolean
+}
+const keyOf = (difficulty: SkiDifficulty, round: Round) => `${difficulty} ${round.name}`
+
+/** Group top spots into mountains around the highest ones. */
+function createTops(
+  spots: readonly { px: number; py: number; hub: Hub | null }[],
+  heightAt: (x: number, y: number) => number,
+): Top[] {
+  const mountains: Mountain[] = []
+  const found = new Map<(typeof spots)[number], Mountain>()
+  const highestFirst = [...spots].sort((a, b) => heightAt(b.px, b.py) - heightAt(a.px, a.py))
+  for (const spot of highestFirst) {
+    const distance = (mountain: Mountain) =>
+      Math.hypot(mountain.px - spot.px, mountain.py - spot.py)
+    let nearest: Mountain | null = null
+    for (const mountain of mountains) {
+      if (nearest === null || distance(mountain) < distance(nearest)) nearest = mountain
     }
-    const contourX = -downY
-    const contourY = downX
+    if (nearest === null || distance(nearest) >= MOUNTAIN_SPACING) {
+      nearest = { px: spot.px, py: spot.py, runs: 0 }
+      mountains.push(nearest)
+    }
+    found.set(spot, nearest)
+  }
+  return spots.map((spot) => ({
+    ...spot,
+    mountain: found.get(spot) as Mountain,
+    exhausted: new Set(),
+    passable: new Set(),
+  }))
+}
 
-    const steepFactor = smoothstep01(clamp((slopeNow - 1.2) / 8, 0, 1))
-    const steepAvoid = smoothstep01(
-      clamp(
-        (slopeNow - comfortRate * 0.85) /
-          Math.max(cliffLimit - comfortRate * 0.85, 0.5),
-        0,
-        1,
-      ),
-    )
+/** Holds the finished terrain while runs are added to and removed from it. */
+class SlopeBuilder {
+  readonly map: SkiMap
+  /** Terrain including every accepted run. */
+  readonly final: SkiMap
+  private readonly limits: SkiLimits
+  private readonly change: Float32Array
+  /** Change prescribed on piste pixels, and the run that prescribes it. */
+  private readonly wanted: Float32Array
+  // Runs are numbered from 1, so `MAX_TOTAL_RUNS` has to stay below 256.
+  private readonly owner: Uint8Array
+  private readonly roles: Uint8Array
+  private readonly water: number | null
 
-    // Contour/traverse signal: winding drives alternating S-curves and
-    // switchbacks; even at winding = 0, steep faces bias runs across the slope
-    // and sibling runs offset to either lane side.
-    const progress = travelled / Math.max(estimatedPathLength, 1e-4)
-    const organic = gradientNoise2D(
-      progress * 5.2 * progressJitter + noiseOffsetX,
-      phase * 0.37 + noiseOffsetY,
-      permutation,
-    )
-    const oscillation =
-      Math.sin(Math.PI * 2 * waveCycles * progress + phase) +
-      ROUTE_ORGANIC_AMPLITUDE * organic
-    const laneBias =
-      ROUTE_TRAVERSE_MIN +
-      ROUTE_LANE_BIAS_WINDING * winding +
-      ROUTE_LANE_BIAS * steepAvoid * (0.55 + 0.45 * steepFactor)
-    const traverseAmount =
-      clamp(
-        winding * (0.5 + 0.65 * steepFactor) * oscillation * waveJitter +
-          laneSign * laneBias,
-        -1.35,
-        1.35,
-      ) * wanderFade
+  constructor(map: SkiMap, limits: SkiLimits, water: number | null) {
+    this.map = map
+    this.limits = limits
+    this.water = water
+    this.final = { ...map, data: map.data.slice() }
+    this.change = new Float32Array(map.data.length)
+    this.wanted = new Float32Array(map.data.length)
+    this.owner = new Uint8Array(map.data.length)
+    this.roles = new Uint8Array(map.data.length)
+  }
 
-    // Global aim: follow the negative gradient of the cost-to-goal potential
-    // (which routes around basins, cliffs, water, and steep faces), blending
-    // into the exact hub direction inside the final link zone.
-    let goalX = toGoalX / remaining
-    let goalY = toGoalY / remaining
-    let usingPotential = false
-    if (potential !== null && endLinkT < 0.999) {
-      if (
-        samplePotentialDirection(
-          potential,
-          ROUTE_POTENTIAL_GRID,
-          x,
-          y,
-          potentialDir,
-        )
-      ) {
-        usingPotential = true
-        const potentialX = potentialDir[0]
-        const potentialY = potentialDir[1]
-        const blend = smoothstep01(clamp(endLinkT, 0, 1))
-        goalX = potentialX * (1 - blend) + goalX * blend
-        goalY = potentialY * (1 - blend) + goalY * blend
-        const aimLength = Math.sqrt(goalX * goalX + goalY * goalY)
-        if (aimLength > 1e-9) {
-          goalX /= aimLength
-          goalY /= aimLength
+  isWater(index: number): boolean {
+    return this.water !== null && this.map.data[index] === this.water
+  }
+
+  ownerAt(x: number, y: number): number {
+    const { cell, resolution } = this.map
+    return this.owner[Math.round(y / cell) * resolution + Math.round(x / cell)]
+  }
+
+  /**
+   * First and last column of a window that lie near the path, for each row.
+   * Runs often cross their window diagonally, leaving most of it untouched.
+   */
+  spansAround(path: SkiPath, area: PixelWindow): Int32Array {
+    const { cell } = this.map
+    const reach = Math.ceil((BLEND_REACH + this.limits.width) / cell)
+    const spans = new Int32Array(area.height * 2)
+    for (let row = 0; row < area.height; row++) spans[row * 2] = area.width
+    for (let i = 0; i < path.xs.length; i++) {
+      const row = Math.round(path.ys[i] / cell) - area.row
+      const column = Math.round(path.xs[i] / cell) - area.column
+      for (let r = Math.max(0, row - reach); r <= Math.min(area.height - 1, row + reach); r++) {
+        const wide = Math.ceil(Math.sqrt(reach * reach - (r - row) ** 2))
+        spans[r * 2] = Math.min(spans[r * 2], column - wide)
+        spans[r * 2 + 1] = Math.max(spans[r * 2 + 1], column + wide)
+      }
+    }
+    return spans
+  }
+
+  windowAround(path: SkiPath): PixelWindow {
+    const { cell, resolution } = this.map
+    const reach = BLEND_REACH + this.limits.width
+    const low = (values: Float64Array) =>
+      Math.max(0, Math.floor((values.reduce((a, b) => Math.min(a, b)) - reach) / cell))
+    const high = (values: Float64Array) =>
+      Math.min(
+        resolution - 1,
+        Math.ceil((values.reduce((a, b) => Math.max(a, b)) + reach) / cell),
+      )
+    const column = low(path.xs)
+    const row = low(path.ys)
+    return {
+      column,
+      row,
+      width: high(path.xs) - column + 1,
+      height: high(path.ys) - row + 1,
+    }
+  }
+
+  /** Prescribe a graded piste; pixels of earlier runs keep their own. */
+  addPiste(id: number, path: SkiPath, { heights, tilts, widths }: GradedPiste): void {
+    const { map, limits, owner, wanted, roles } = this
+    const { cell, resolution, data, heightScale } = map
+    const overhang = cell * 2.25
+    const reach = limits.width / 2 + overhang
+    const nearest = new Map<number, number>()
+    const { xs, ys } = path
+    // Pistes end square; a rounded cap would stand out from the slope.
+    const nearEnd = Math.ceil(reach / path.spacing) + 1
+    const outward = (from: number, to: number) => {
+      const length = Math.hypot(xs[to] - xs[from], ys[to] - ys[from])
+      return { x: xs[to], y: ys[to], dx: (xs[to] - xs[from]) / length, dy: (ys[to] - ys[from]) / length }
+    }
+    const start = outward(1, 0)
+    const end = outward(xs.length - 2, xs.length - 1)
+    const beyond = (tip: typeof start, x: number, y: number) =>
+      (x - tip.x) * tip.dx + (y - tip.y) * tip.dy > overhang
+    for (let i = 1; i < xs.length; i++) {
+      const ax = xs[i - 1]
+      const ay = ys[i - 1]
+      const dx = xs[i] - ax
+      const dy = ys[i] - ay
+      const lengthSq = dx * dx + dy * dy
+      const length = Math.sqrt(lengthSq)
+      const firstRow = Math.max(0, Math.ceil((Math.min(ay, ys[i]) - reach) / cell))
+      const lastRow = Math.min(resolution - 1, Math.floor((Math.max(ay, ys[i]) + reach) / cell))
+      const firstColumn = Math.max(0, Math.ceil((Math.min(ax, xs[i]) - reach) / cell))
+      const lastColumn = Math.min(
+        resolution - 1,
+        Math.floor((Math.max(ax, xs[i]) + reach) / cell),
+      )
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let column = firstColumn; column <= lastColumn; column++) {
+          const px = column * cell - ax
+          const py = row * cell - ay
+          const along = (px * dx + py * dy) / lengthSq
+          if (i <= nearEnd && beyond(start, column * cell, row * cell)) continue
+          if (i >= xs.length - nearEnd && beyond(end, column * cell, row * cell)) continue
+          const t = Math.min(1, Math.max(0, along))
+          const distance = Math.hypot(px - dx * t, py - dy * t)
+          const half = (widths[i - 1] + (widths[i] - widths[i - 1]) * t) / 2
+          if (distance > half + overhang) continue
+          const index = row * resolution + column
+          if (owner[index] !== 0 && owner[index] !== id) continue
+          const known = nearest.get(index)
+          if (known !== undefined && known <= distance) continue
+          nearest.set(index, distance)
+          owner[index] = id
+          // Edge heights are read between pixels, so keep the next ones out as well.
+          roles[index] = distance <= half + cell * 0.75 ? FIXED : SHOULDER
+          const across = (dx * py - dy * px) / length
+          // Past either end the piste carries on at the same gradient.
+          const onLine = (i === 1 && along < 0) || (i === xs.length - 1 && along > 1) ? along : t
+          const height = heights[i - 1] + (heights[i] - heights[i - 1]) * onLine
+          const tilt = tilts[i - 1] + (tilts[i] - tilts[i - 1]) * t
+          wanted[index] = height + tilt * across - data[index] * heightScale
+        }
+      }
+    }
+  }
+
+  /** Most the change may differ between two touching pixels. */
+  private stepBetween(a: number, b: number): number {
+    const { data, heightScale } = this.map
+    const natural = Math.abs(data[a] - data[b]) * heightScale
+    // Just above the threshold rounding decides, so the smaller step is safe.
+    return natural > STEEP_GROUND_STEP + ROUNDING_MARGIN ? this.limits.steepStep : this.limits.step
+  }
+
+  /** Copy a window, to put it back exactly if the next run is refused. */
+  save(area: PixelWindow): () => void {
+    const { change, owner, final } = this
+    const rows = Array.from({ length: area.height }, (_, row) => {
+      const start = (area.row + row) * this.map.resolution + area.column
+      const end = start + area.width
+      return {
+        start,
+        change: change.slice(start, end),
+        owner: owner.slice(start, end),
+        final: final.data.slice(start, end),
+      }
+    })
+    return () => {
+      for (const row of rows) {
+        change.set(row.change, row.start)
+        owner.set(row.owner, row.start)
+        final.data.set(row.final, row.start)
+      }
+    }
+  }
+
+  /** Recompute the change and the finished terrain inside a window. */
+  rebuild(area: PixelWindow, spans: Int32Array): void {
+    const { map, limits, change, wanted, owner, roles, final } = this
+    const { resolution, data, heightScale, cell } = map
+    const { width, height } = area
+    const local = new Float32Array(width * height)
+    const localRoles = new Uint8Array(width * height)
+    const lowest = new Float32Array(width * height)
+    const highest = new Float32Array(width * height)
+    const steps: StepLimits = {
+      left: new Float32Array(width * height),
+      above: new Float32Array(width * height),
+    }
+    const limit = limits.cutFill - ROUNDING_MARGIN
+    const last = resolution - 1
+    for (let row = 0, k = 0; row < height; row++) {
+      const mapRow = area.row + row
+      for (let column = 0; column < width; column++, k++) {
+        const mapColumn = area.column + column
+        const i = mapRow * resolution + mapColumn
+        local[k] = change[i]
+        if (column > 0) steps.left[k] = this.stepBetween(i, i - 1) - ROUNDING_MARGIN
+        if (row > 0) steps.above[k] = this.stepBetween(i, i - resolution) - ROUNDING_MARGIN
+        // Ground away from the path keeps its change; see `limitChange`.
+        const ring =
+          row === 0 || column === 0 || row === height - 1 || column === width - 1 ||
+          column < spans[row * 2] || column > spans[row * 2 + 1]
+        if (ring) {
+          localRoles[k] = FIXED
+        } else if (owner[i] !== 0) {
+          local[k] = wanted[i]
+          localRoles[k] = roles[i]
+        }
+        if (
+          mapRow === 0 || mapColumn === 0 || mapRow === last || mapColumn === last ||
+          this.isWater(i)
+        ) {
+          local[k] = 0
+          localRoles[k] = FIXED
         } else {
-          goalX = potentialX
-          goalY = potentialY
+          lowest[k] = -Math.min(limit, data[i] * heightScale)
+          highest[k] = Math.min(limit, (1 - data[i]) * heightScale)
         }
       }
     }
-
-    // When the least-cost global route itself climbs out of a hollow or over a
-    // saddle, soften the local uphill penalty along the necessary direction so
-    // the walk can follow it without fighting the terrain filter.
-    let necessaryUphill = 0
-    if (usingPotential && slopeNow > 0.25) {
-      const aimUphill =
-        (goalX * fieldNow[0] + goalY * fieldNow[1]) / slopeNow
-      if (aimUphill > 0) {
-        necessaryUphill = smoothstep01(clamp(aimUphill / 0.4, 0, 1))
+    fadeChange(local, localRoles, width, height, cell)
+    limitChange(local, lowest, highest, width, height, steps)
+    for (let row = 0, k = 0; row < height; row++) {
+      let i = (area.row + row) * resolution + area.column
+      for (let column = 0; column < width; column++, k++, i++) {
+        change[i] = local[k]
+        final.data[i] = local[k] === 0 ? data[i] : data[i] + local[k] / heightScale
       }
     }
+  }
 
-    // Soft inward push near terrain borders keeps runs away from x/y = 0..1.
-    let pushX = 0
-    let pushY = 0
-    if (x < ROUTE_EDGE_SOFT) {
-      const t = (ROUTE_EDGE_SOFT - x) / ROUTE_EDGE_SOFT
-      pushX += ROUTE_EDGE_FLOW_PUSH * t * t
-    } else if (x > 1 - ROUTE_EDGE_SOFT) {
-      const t = (x - (1 - ROUTE_EDGE_SOFT)) / ROUTE_EDGE_SOFT
-      pushX -= ROUTE_EDGE_FLOW_PUSH * t * t
-    }
-    if (y < ROUTE_EDGE_SOFT) {
-      const t = (ROUTE_EDGE_SOFT - y) / ROUTE_EDGE_SOFT
-      pushY += ROUTE_EDGE_FLOW_PUSH * t * t
-    } else if (y > 1 - ROUTE_EDGE_SOFT) {
-      const t = (y - (1 - ROUTE_EDGE_SOFT)) / ROUTE_EDGE_SOFT
-      pushY -= ROUTE_EDGE_FLOW_PUSH * t * t
-    }
-    let currentRadial = 0
-    if (islandConstrained) {
-      const centerX = 0.5 - x
-      const centerY = 0.5 - y
-      const centerDistance = Math.sqrt(centerX * centerX + centerY * centerY)
-      currentRadial = 2 * centerDistance
-      if (currentRadial > islandSoftStart && centerDistance > 1e-9) {
-        const t = Math.min(
-          (currentRadial - islandSoftStart) /
-            Math.max(islandPushEnd - islandSoftStart, 1e-6),
-          1.35,
-        )
-        const strength =
-          ROUTE_EDGE_FLOW_PUSH * ROUTE_ISLAND_PUSH_BOOST * t * t
-        pushX += (centerX / centerDistance) * strength
-        pushY += (centerY / centerDistance) * strength
-      }
-    }
-
-    const goalWeight =
-      (ROUTE_GOAL_WEIGHT + ROUTE_GOAL_WEIGHT * ROUTE_END_LINK_GOAL_BOOST * endLinkT) *
-      (1 + 1.8 * escape)
-    const downhillWeight = ROUTE_DOWNHILL_WEIGHT * (1 - 0.92 * escape)
-    const primaryX = downX * downhillWeight + goalX * goalWeight + pushX
-    const primaryY = downY * downhillWeight + goalY * goalWeight + pushY
-    const primaryLength = Math.sqrt(primaryX * primaryX + primaryY * primaryY)
-    // Blend contouring relative to the primary flow strength so winding bends
-    // the route into S-curves and steep faces traverse sideways, without ever
-    // rotating the base heading backwards into a loop.
-    const contourScale =
-      ROUTE_CONTOUR_STRENGTH * (0.8 + 0.35 * winding)
-    const contourBend =
-      clamp(traverseAmount, -1.35, 1.35) * contourScale * primaryLength
-    const flowX = primaryX + contourX * contourBend
-    const flowY = primaryY + contourY * contourBend
-    const flowLength = Math.sqrt(flowX * flowX + flowY * flowY)
-    let baseAngle = headingAngle
-    if (flowLength > 1e-9) {
-      baseAngle = Math.atan2(flowY, flowX)
-    } else if (!hasHeading) {
-      baseAngle = Math.atan2(dirGoalY, dirGoalX)
-    }
-
-    const uphillScale =
-      (1 - 0.97 * escape) *
-      (1 - 0.93 * endLinkT) *
-      (1 - ROUTE_NECESSARY_UPHILL_RELIEF * necessaryUphill)
-    const steepScale = (1 - 0.95 * escape) * (1 - 0.88 * endLinkT)
-    const cliffScale = (1 - 0.82 * escape) * (1 - 0.7 * endLinkT)
-    const ridgeScale = (1 - 0.86 * escape) * (1 - 0.78 * endLinkT)
-    const goalCostWeight = ROUTE_GOAL_PROGRESS_WEIGHT * (1 + 3.1 * endLinkT)
-
-    let bestCost = Infinity
-    let bestX = x
-    let bestY = y
-    let bestAngle = baseAngle
-    let found = false
-
-    for (let k = 0; k < ROUTE_CANDIDATE_COUNT; k++) {
-      const fanT = (k / (ROUTE_CANDIDATE_COUNT - 1)) * 2 - 1
-      const angle = baseAngle + fanT * ROUTE_FAN_HALF_ANGLE
-      const dirX = Math.cos(angle)
-      const dirY = Math.sin(angle)
-      const nextX = x + dirX * stepLen
-      const nextY = y + dirY * stepLen
-      if (
-        nextX < ROUTE_BOUND_MARGIN ||
-        nextX > 1 - ROUTE_BOUND_MARGIN ||
-        nextY < ROUTE_BOUND_MARGIN ||
-        nextY > 1 - ROUTE_BOUND_MARGIN
-      ) {
-        continue
-      }
-      let nextRadial = 0
-      if (islandConstrained) {
-        nextRadial = 2 * Math.hypot(nextX - 0.5, nextY - 0.5)
-        // Never step further outward past the island footprint.
-        if (nextRadial > islandHardLimit && nextRadial > currentRadial) {
-          continue
+  /** Whether the blending limits hold for every pixel of the finished terrain. */
+  respectsLimits(): boolean {
+    const { data, resolution, heightScale } = this.map
+    const finished = this.final.data
+    const { cutFill } = this.limits
+    const changeAt = (i: number) => (finished[i] - data[i]) * heightScale
+    for (let row = 0, i = 0; row < resolution; row++) {
+      let previous = 0
+      for (let column = 0; column < resolution; column++, i++) {
+        const value = changeAt(i)
+        if (Math.abs(value) > cutFill) return false
+        if (column > 0 && Math.abs(value - previous) > this.stepBetween(i, i - 1)) return false
+        if (row > 0) {
+          const above = i - resolution
+          if (Math.abs(value - changeAt(above)) > this.stepBetween(i, above)) return false
         }
-      }
-
-      sampleSmoothField(sampleHeight, nextX, nextY, probe, fieldNext)
-      const hNext = fieldNext[3]
-      const slopeRate = (hNext - hNow) / stepLen
-      const uphillRate = slopeRate > 0 ? slopeRate : 0
-      const downhillRate = slopeRate < 0 ? -slopeRate : 0
-      const slopeNext = Math.sqrt(
-        fieldNext[0] * fieldNext[0] + fieldNext[1] * fieldNext[1],
-      )
-      const ridgeCrest = Math.max(0, fieldNext[2]) / probe
-      const nextGoalX = bottom.x - nextX
-      const nextGoalY = bottom.y - nextY
-      const nextRemaining = Math.sqrt(
-        nextGoalX * nextGoalX + nextGoalY * nextGoalY,
-      )
-      const progressMetric = (remaining - nextRemaining) / stepLen
-      const nextEndLink =
-        1 - smoothstep01(clamp(nextRemaining / endLink, 0, 1))
-
-      let cost =
-        goalCostWeight *
-        (1 + ROUTE_END_LINK_GOAL_BOOST * nextEndLink) *
-        (1 - progressMetric)
-
-      // Stay close to the smooth flow field so terrain penalties deflect the
-      // heading gradually without letting the walk chatter between candidates.
-      const flowDeviation = angleDifference(angle, baseAngle)
-      cost += ROUTE_FLOW_WEIGHT * flowDeviation * flowDeviation
-      if (hasHeading) {
-        const turn = angleDifference(angle, headingAngle)
-        cost += ROUTE_TURN_WEIGHT * turn * turn
-      }
-
-      // Penalise uphill climbs; on constrained terrain (link zones, escape)
-      // this fades so hubs remain reachable over higher ground.
-      if (uphillRate > 0) {
-        cost +=
-          (ROUTE_UPHILL_LINEAR * uphillRate +
-            ROUTE_UPHILL_QUADRATIC * uphillRate * uphillRate) *
-          uphillScale
-      }
-      // Penalise overly steep fall-line drops so steep faces encourage a
-      // traverse instead of plunging straight down a cliff.
-      const steepExcess = downhillRate - comfortRate
-      if (steepExcess > 0) {
-        cost +=
-          (ROUTE_STEEP_LINEAR * steepExcess +
-            ROUTE_STEEP_QUADRATIC * steepExcess * steepExcess) *
-          steepScale
-      }
-      // Penalise extreme cliff gradients and sharp ridge crests locally.
-      const cliffExcess = slopeNext - cliffLimit
-      if (cliffExcess > 0) {
-        cost += ROUTE_CLIFF_WEIGHT * cliffExcess * cliffExcess * cliffScale
-      }
-      if (ridgeCrest > 0) {
-        cost += ROUTE_RIDGE_WEIGHT * ridgeCrest * ridgeScale
-      }
-
-      const edgeDistance = Math.min(nextX, 1 - nextX, nextY, 1 - nextY)
-      if (edgeDistance < ROUTE_EDGE_SOFT) {
-        const edgeT = (ROUTE_EDGE_SOFT - edgeDistance) / ROUTE_EDGE_SOFT
-        cost += ROUTE_EDGE_COST * edgeT * edgeT
-      }
-      if (islandConstrained) {
-        const islandT = clamp(
-          (nextRadial - islandSoftStart) /
-            Math.max(islandHardLimit - islandSoftStart, 1e-6),
-          0,
-          1,
-        )
-        cost += ROUTE_ISLAND_COST * islandT * islandT
-      }
-      if (params.islandMode) {
-        // Flat border land / shoreline bays (exact border height) get a strong
-        // penalty, softened only right next to a hub so flat-land manual hubs
-        // can still be reached.
-        const rawNext = sampleHeight(nextX, nextY)
-        const aboveBorder = rawNext - islandBorder
-        if (aboveBorder < ROUTE_WATER_DEPTH) {
-          const water = 1 - clamp(aboveBorder / ROUTE_WATER_DEPTH, 0, 1)
-          cost += ROUTE_WATER_COST * water * (1 - 0.5 * nextEndLink)
-        }
-      }
-
-      if (cost < bestCost) {
-        bestCost = cost
-        bestX = nextX
-        bestY = nextY
-        bestAngle = angle
-        found = true
+        previous = value
       }
     }
-
-    if (!found) {
-      break
-    }
-
-    x = bestX
-    y = bestY
-    headingAngle = bestAngle
-    hasHeading = true
-    travelled += stepLen
-    rawX[rawCount] = x
-    rawY[rawCount] = y
-    rawCount++
-  }
-
-  if (
-    rawCount === 0 ||
-    rawX[rawCount - 1] !== bottom.x ||
-    rawY[rawCount - 1] !== bottom.y
-  ) {
-    rawX[rawCount] = bottom.x
-    rawY[rawCount] = bottom.y
-    rawCount++
-  }
-
-  // Relax the steering polyline corners (endpoints fixed) so the final path
-  // flows smoothly around switchbacks before arc-length resampling.
-  let srcX = rawX
-  let srcY = rawY
-  let dstX = new Float64Array(rawCount)
-  let dstY = new Float64Array(rawCount)
-  for (let pass = 0; pass < ROUTE_SMOOTH_PASSES; pass++) {
-    dstX[0] = srcX[0]
-    dstY[0] = srcY[0]
-    for (let i = 1; i < rawCount - 1; i++) {
-      dstX[i] = srcX[i - 1] * 0.25 + srcX[i] * 0.5 + srcX[i + 1] * 0.25
-      dstY[i] = srcY[i - 1] * 0.25 + srcY[i] * 0.5 + srcY[i + 1] * 0.25
-    }
-    dstX[rawCount - 1] = srcX[rawCount - 1]
-    dstY[rawCount - 1] = srcY[rawCount - 1]
-    const swapX = srcX
-    const swapY = srcY
-    srcX = dstX
-    srcY = dstY
-    dstX = swapX
-    dstY = swapY
-  }
-
-  // Arc-length resample to the canonical overlay/carving point count.
-  const cumulative = new Float64Array(rawCount)
-  for (let i = 1; i < rawCount; i++) {
-    const stepX = srcX[i] - srcX[i - 1]
-    const stepY = srcY[i] - srcY[i - 1]
-    cumulative[i] = cumulative[i - 1] + Math.sqrt(stepX * stepX + stepY * stepY)
-  }
-  const totalLength = cumulative[rawCount - 1]
-  if (totalLength <= 1e-9) {
-    for (let i = 0; i < PATH_POINT_COUNT; i++) {
-      const s = i / (PATH_POINT_COUNT - 1)
-      xs[i] = top.x + dxGoal * s
-      ys[i] = top.y + dyGoal * s
-    }
-    return { xs, ys }
-  }
-
-  let segment = 1
-  for (let i = 0; i < PATH_POINT_COUNT; i++) {
-    if (i === 0) {
-      xs[i] = top.x
-      ys[i] = top.y
-      continue
-    }
-    if (i === PATH_POINT_COUNT - 1) {
-      xs[i] = bottom.x
-      ys[i] = bottom.y
-      continue
-    }
-    const targetDistance = (totalLength * i) / (PATH_POINT_COUNT - 1)
-    while (segment < rawCount - 1 && cumulative[segment] < targetDistance) {
-      segment++
-    }
-    const previousDistance = cumulative[segment - 1]
-    const segmentLength = cumulative[segment] - previousDistance
-    const t =
-      segmentLength > 1e-12
-        ? clamp((targetDistance - previousDistance) / segmentLength, 0, 1)
-        : 0
-    const xSample = srcX[segment - 1] + (srcX[segment] - srcX[segment - 1]) * t
-    const ySample = srcY[segment - 1] + (srcY[segment] - srcY[segment - 1]) * t
-    xs[i] = clamp(xSample, 0, 1)
-    ys[i] = clamp(ySample, 0, 1)
-  }
-
-  return { xs, ys }
-}
-
-function polylineLength(xs: Float64Array, ys: Float64Array): number {
-  let total = 0
-  for (let i = 1; i < xs.length; i++) {
-    const dx = xs[i] - xs[i - 1]
-    const dy = ys[i] - ys[i - 1]
-    total += Math.sqrt(dx * dx + dy * dy)
-  }
-  return total
-}
-
-/** Moving-average smoothing in place, optionally holding both endpoints fixed. */
-function smoothSeries(
-  values: Float64Array,
-  passes: number,
-  preserveEnds: boolean,
-  scratch: Float64Array,
-): void {
-  const count = values.length
-  if (count < 3 || passes <= 0) {
-    return
-  }
-  for (let pass = 0; pass < passes; pass++) {
-    scratch[0] = values[0]
-    scratch[count - 1] = values[count - 1]
-    const first = preserveEnds ? 1 : 0
-    const last = preserveEnds ? count - 2 : count - 1
-    for (let i = first; i <= last; i++) {
-      const prev = i > 0 ? values[i - 1] : values[i]
-      const next = i < count - 1 ? values[i + 1] : values[i]
-      scratch[i] = prev * 0.25 + values[i] * 0.5 + next * 0.25
-    }
-    values.set(scratch)
+    return true
   }
 }
 
-/**
- * Compute a smooth, monotonically graded target height profile and bank
- * heights along a run centerline.
- *
- * The target profile blends a gamma-shaped descent rate (from per-run
- * steepness / variation) with the broad natural descent rate of the mountain
- * along the path, integrates that rate to guarantee a monotonic top-to-bottom
- * drop, then blends toward the path height by `gradeMix` (controlled by carve
- * depth) and subtracts a smooth cut scaled by curvature, contour crossing, and
- * side-slope steepness. Curvature / contour / target series are relaxed along
- * the path so carving produces a continuous bench rather than per-point steps.
- */
-function computeRunCarveMetadata(
-  xs: Float64Array,
-  ys: Float64Array,
-  params: TerrainParams,
-  steepness: number,
-  gamma: number,
-  sampleHeight: (x: number, y: number) => number,
-  resolution: number,
-): { targets: Float64Array; bankHeights: Float64Array } {
+/** Turn a planned route into a smooth path that ends exactly at its hub. */
+function finishPath(route: PlannedRoute, end: { px: number; py: number } | null): SkiPath {
+  const planned = resamplePath(route.xs, route.ys, PATH_SPACING)
+  const xs = smoothAlong(planned.xs, PATH_SMOOTHING / PATH_SPACING)
+  const ys = smoothAlong(planned.ys, PATH_SMOOTHING / PATH_SPACING)
+  if (end !== null) {
+    const last = xs.length - 1
+    const dx = end.px - xs[last]
+    const dy = end.py - ys[last]
+    const bend = Math.min(last, Math.round(END_BEND_LENGTH / PATH_SPACING))
+    for (let k = 0; k <= bend; k++) {
+      const t = 1 - k / bend
+      const weight = t * t * (3 - 2 * t)
+      xs[last - k] += dx * weight
+      ys[last - k] += dy * weight
+    }
+  }
+  return resamplePath(xs, ys, PATH_SPACING)
+}
+
+/** Stop a run before the valley line instead of on the slope beyond it. */
+function stopBeforeValley(map: SkiMap, path: SkiPath, width: number): SkiPath {
+  const { xs, ys, spacing } = path
+  const from = Math.max(1, xs.length - 1 - Math.round(VALLEY_STOP_LENGTH / spacing))
+  let lowest = from
+  for (let i = from; i < xs.length; i++) {
+    if (sampleElevation(map, xs[i], ys[i]) < sampleElevation(map, xs[lowest], ys[lowest])) {
+      lowest = i
+    }
+  }
+  if (lowest === xs.length - 1) return path
+  const end = Math.max(from, lowest - Math.round(width / 2 / spacing)) + 1
+  return { xs: xs.slice(0, end), ys: ys.slice(0, end), spacing }
+}
+
+/** Leeway in metres where a run meets the surface of an earlier one. */
+const JOIN_ROOM = 0.4
+
+/** Slope of a finished run at its first or last point. */
+function hubSurface(map: SkiMap, path: SkiPath, index: number, width: number): HubSurface {
+  const { xs, ys } = path
+  const inner = index === 0 ? Math.min(4, xs.length - 1) : Math.max(0, index - 4)
+  const [from, to] = index === 0 ? [index, inner] : [inner, index]
+  const dx = xs[to] - xs[from]
+  const dy = ys[to] - ys[from]
+  const length = Math.hypot(dx, dy)
+  const dirX = dx / length
+  const dirY = dy / length
+  const slope =
+    (sampleElevation(map, xs[to], ys[to]) - sampleElevation(map, xs[from], ys[from])) / length
+  // Beside the inner point: the outermost edges are partly rounded off.
+  const edge = (side: number) =>
+    sampleElevation(
+      map,
+      xs[inner] - (dirY * side * width) / 2,
+      ys[inner] + (dirX * side * width) / 2,
+    )
+  const tilt = (edge(1) - edge(-1)) / width
+  return { east: dirX * slope - dirY * tilt, south: dirY * slope + dirX * tilt }
+}
+
+interface GradedPiste {
+  heights: Float64Array
+  /** Slope across the piste, rising to its right-hand side as seen from the top. */
+  tilts: Float64Array
+  widths: Float64Array
+}
+
+/** Room for the height of the centre, in metres, below which a piste narrows. */
+const NARROW_ROOM = 5
+const WIDTH_STEP = 3
+/** Points over which changes of width are rounded off, to each side. */
+const WIDTH_ROUNDING = 4
+
+/** Keep widths at or below `wanted` while changing them only gradually. */
+function easeWidths(wanted: Float64Array, spacing: number): Float64Array {
+  const last = wanted.length - 1
+  const around = (values: Float64Array, i: number, combine: (a: number, b: number) => number) => {
+    let result = values[i]
+    for (let k = 1; k <= WIDTH_ROUNDING; k++) {
+      result = combine(result, values[Math.max(0, i - k)])
+      result = combine(result, values[Math.min(last, i + k)])
+    }
+    return result
+  }
+  const eased = wanted.map((_, i) => around(wanted, i, Math.min))
+  const most = MAX_WIDTH_CHANGE * 0.95 * spacing
+  for (let i = 1; i <= last; i++) eased[i] = Math.min(eased[i], eased[i - 1] + most)
+  for (let i = last - 1; i >= 0; i--) eased[i] = Math.min(eased[i], eased[i + 1] + most)
+  return eased.map((_, i) => around(eased, i, (a, b) => a + b) / (2 * WIDTH_ROUNDING + 1))
+}
+
+function gradePiste(
+  builder: SlopeBuilder,
+  path: SkiPath,
+  difficulty: SkiDifficulty,
+  limits: SkiLimits,
+): GradedPiste | SkiProblem {
+  const { map, final } = builder
+  const { xs, ys, spacing } = path
   const count = xs.length
-  const targets = new Float64Array(count)
-  const bankHeights = new Float64Array(count)
+  const ground = new Float64Array(count)
+  const room = new Float64Array(count)
   const natural = new Float64Array(count)
-  const naturalSmooth = new Float64Array(count)
-  const arc = new Float64Array(count)
-  const s = new Float64Array(count)
-  const curvature = new Float64Array(count)
-  const contour = new Float64Array(count)
-  const sideSlope = new Float64Array(count)
-  const effectiveDepth = new Float64Array(count)
-
-  for (let i = 0; i < count; i++) {
-    natural[i] = sampleHeight(xs[i], ys[i])
-    if (i > 0) {
-      const stepX = xs[i] - xs[i - 1]
-      const stepY = ys[i] - ys[i - 1]
-      arc[i] = arc[i - 1] + Math.sqrt(stepX * stepX + stepY * stepY)
+  const maxTilt = limits.sideSlope * TILT_SHARE
+  // Where another piste is already graded, follow it instead of the ground.
+  const isTaken = (x: number, y: number) => builder.ownerAt(x, y) !== 0
+  /** Heights of both piste edges, `half` metres from the centre. */
+  const edgesAt = (i: number, half: number) => {
+    const before = Math.max(0, i - 1)
+    const after = Math.min(count - 1, i + 1)
+    const length = Math.hypot(xs[after] - xs[before], ys[after] - ys[before])
+    const ax = (-(ys[after] - ys[before]) / length) * half
+    const ay = ((xs[after] - xs[before]) / length) * half
+    const taken = isTaken(xs[i], ys[i])
+    const leftTaken = isTaken(xs[i] - ax, ys[i] - ay)
+    const rightTaken = isTaken(xs[i] + ax, ys[i] + ay)
+    return {
+      taken,
+      leftTaken,
+      rightTaken,
+      left: sampleElevation(taken || leftTaken ? final : map, xs[i] - ax, ys[i] - ay),
+      right: sampleElevation(taken || rightTaken ? final : map, xs[i] + ax, ys[i] + ay),
     }
   }
-  const totalArc = arc[count - 1]
   for (let i = 0; i < count; i++) {
-    s[i] = totalArc > 1e-9 ? arc[i] / totalArc : i / (count - 1)
-  }
-  naturalSmooth.set(natural)
-  const scratch = new Float64Array(count)
-  smoothSeries(naturalSmooth, 3, true, scratch)
-
-  const hTop = natural[0]
-  const hBottom = natural[count - 1]
-  const drop = Math.max(0, hTop - hBottom)
-  const depth = params.skiCarveDepth
-  const steepNorm = clamp((steepness - 0.1) / 2.4, 0, 1)
-  const probe = Math.max(MIN_GRADIENT_PROBE, 1.2 / (resolution - 1))
-
-  for (let i = 0; i < count; i++) {
-    const x = xs[i]
-    const y = ys[i]
-
-    // Heading tangent (central difference, one-sided at endpoints).
-    const prev = i > 0 ? i - 1 : i
-    const next = i < count - 1 ? i + 1 : i
-    let tx = xs[next] - xs[prev]
-    let ty = ys[next] - ys[prev]
-    const tangentLength = Math.sqrt(tx * tx + ty * ty)
-    if (tangentLength > 1e-9) {
-      tx /= tangentLength
-      ty /= tangentLength
-    } else {
-      tx = 0
-      ty = 1
+    const half = limits.width / 2
+    const { taken, leftTaken, rightTaken, left, right } = edgesAt(i, half)
+    ground[i] = sampleElevation(taken ? final : map, xs[i], ys[i])
+    natural[i] = (right - left) / limits.width
+    if (taken) {
+      room[i] = JOIN_ROOM
+      // Carry the other piste's side tilt on across the edge between them.
+      if (leftTaken && !rightTaken) natural[i] = (ground[i] - left) / half
+      else if (rightTaken && !leftTaken) natural[i] = (right - ground[i]) / half
     }
-
-    // Curvature from heading change between incoming and outgoing segments.
-    let curvFactor = 0
-    if (i > 0 && i < count - 1) {
-      const ax = x - xs[i - 1]
-      const ay = y - ys[i - 1]
-      const bx = xs[i + 1] - x
-      const by = ys[i + 1] - y
-      const lenA = Math.sqrt(ax * ax + ay * ay)
-      const lenB = Math.sqrt(bx * bx + by * by)
-      if (lenA > 1e-9 && lenB > 1e-9) {
-        const dot = clamp((ax * bx + ay * by) / (lenA * lenB), -1, 1)
-        const turn = Math.acos(dot)
-        const averageStep = 0.5 * (lenA + lenB)
-        curvFactor = clamp(
-          turn / Math.max(averageStep, 1e-4) / CURVATURE_REFERENCE,
-          0,
-          1,
-        )
+  }
+  const smoothed = smoothAlong(natural, 24 / spacing)
+  const tilts = smoothed.map((tilt) => Math.min(maxTilt, Math.max(-maxTilt, tilt)))
+  const maxChange = limits.cutFill * CUT_FILL_SHARE
+  /** How far the centre may leave the ground before an edge needs too much. */
+  const roomAt = (i: number, width: number) => {
+    const { left, right } = edgesAt(i, width / 2)
+    const rise = (tilts[i] * width) / 2
+    return maxChange - Math.max(Math.abs(ground[i] + rise - right), Math.abs(ground[i] - rise - left))
+  }
+  const wanted = Float64Array.from({ length: count }, (_, i) => {
+    let width = limits.width
+    if (room[i] > 0) return width
+    while (width > limits.minWidth && roomAt(i, width) < NARROW_ROOM) {
+      width = Math.max(limits.minWidth, width - WIDTH_STEP)
+    }
+    return width
+  })
+  const widths = easeWidths(wanted, spacing)
+  for (let i = 0; i < count; i++) {
+    if (room[i] > 0) continue
+    const { leftTaken, rightTaken, left, right } = edgesAt(i, widths[i] / 2)
+    if (leftTaken !== rightTaken) {
+      // One edge is given, so the side tilt limits how far the centre may be off.
+      ground[i] = leftTaken ? left : right
+      room[i] = (limits.sideSlope * 0.95 * widths[i]) / 2
+      continue
+    }
+    room[i] = roomAt(i, widths[i])
+    if (room[i] <= 0) {
+      return {
+        code: 'height_limit',
+        message: `Levelling the piste would need more than ${limits.cutFill} m of cut or fill.`,
+        index: i,
       }
     }
-
-    // Natural terrain gradient (low-pass over a probe radius so per-texel
-    // noise does not thrash curvature/contour boost along the run).
-    const gx =
-      (sampleHeight(x + probe, y) - sampleHeight(x - probe, y)) / (2 * probe)
-    const gy =
-      (sampleHeight(x, y + probe) - sampleHeight(x, y - probe)) / (2 * probe)
-    const slopeMagnitude = Math.sqrt(gx * gx + gy * gy)
-    const crossProduct = Math.abs(tx * gy - ty * gx)
-    const contourAlignValue = crossProduct / (slopeMagnitude + 0.05)
-    const slopeFactor = clamp(slopeMagnitude * 0.55, 0, 1)
-    curvature[i] = curvFactor
-    contour[i] = clamp(contourAlignValue * slopeFactor, 0, 1)
-    sideSlope[i] = slopeFactor
   }
-
-  // Relax the derived factors along the path so the corridor width/depth
-  // changes gradually through bends and across steep side slopes.
-  smoothSeries(curvature, 2, true, scratch)
-  smoothSeries(contour, 2, true, scratch)
-  smoothSeries(sideSlope, 2, true, scratch)
-
-  for (let i = 0; i < count; i++) {
-    // Curves, contour crossings, and steeper side slopes all carve deeper.
-    effectiveDepth[i] =
-      depth *
-      (1 + 0.72 * curvature[i] + 0.85 * contour[i] + 0.25 * sideSlope[i])
-  }
-  smoothSeries(effectiveDepth, 2, true, scratch)
-
-  // Smooth monotonic elevation profile: mix the power-law descent rate chosen
-  // by per-run steepness/variation with the mountain's own descent rate along
-  // the path, then integrate and normalise to the exact hub height drop.
-  const rate = new Float64Array(count)
-  const profile = new Float64Array(count)
-  if (drop > 1e-7) {
-    for (let i = 0; i < count; i++) {
-      const rampRate = gamma * Math.pow(Math.max(s[i], 0.02), gamma - 1)
-      const lo = i > 0 ? i - 1 : i
-      const hi = i < count - 1 ? i + 1 : i
-      const span = s[hi] - s[lo]
-      const terrainRate =
-        span > 1e-9
-          ? Math.max(0, -(naturalSmooth[hi] - naturalSmooth[lo]) / span)
-          : 0
-      const clampedTerrainRate = Math.min(terrainRate, drop * 4.5)
-      rate[i] = 0.45 * clampedTerrainRate + 0.55 * drop * rampRate
-    }
-    smoothSeries(rate, 2, true, scratch)
-    let cumulative = 0
-    profile[0] = hTop
-    for (let i = 1; i < count; i++) {
-      const span = s[i] - s[i - 1]
-      cumulative += 0.5 * (rate[i - 1] + rate[i]) * span
-      profile[i] = cumulative
-    }
-    const total = cumulative
-    for (let i = 0; i < count; i++) {
-      profile[i] =
-        total > 1e-12
-          ? hTop - drop * (profile[i] / total)
-          : hTop - drop * s[i]
-    }
-    profile[0] = hTop
-    profile[count - 1] = hBottom
-  } else {
-    for (let i = 0; i < count; i++) {
-      profile[i] = hTop + (hBottom - hTop) * s[i]
+  const heights = gradeProfile(ground, room, spacing, {
+    minSlope: slopeOf(MIN_GRADIENT),
+    maxSlope: slopeOf(SKI_GRADIENTS[difficulty].max - GRADIENT_MARGIN),
+    hubPoints: Math.floor(HUB_ALLOWANCE / spacing) - 1,
+  })
+  if (typeof heights === 'number') {
+    return {
+      code: 'height_limit',
+      message: `Keeping an even gradient would need more than ${limits.cutFill} m of cut or fill.`,
+      index: heights,
     }
   }
-
-  for (let i = 0; i < count; i++) {
-    const gradeMix = Math.min(0.9, 0.16 + 0.6 * effectiveDepth[i])
-    const cut =
-      effectiveDepth[i] *
-      (0.02 + 0.016 * steepNorm) *
-      (1 + 0.12 * (curvature[i] + contour[i] + 0.5 * sideSlope[i]))
-    targets[i] =
-      naturalSmooth[i] + (profile[i] - naturalSmooth[i]) * gradeMix - cut
-    bankHeights[i] =
-      effectiveDepth[i] *
-      (0.014 + 0.007 * (curvature[i] + contour[i] + 0.5 * sideSlope[i]))
-  }
-  // Final relaxation removes residual kinks where terrain roughness and the
-  // graded profile meet, keeping the corridor free of saw-tooth steps.
-  smoothSeries(targets, 2, true, scratch)
-  smoothSeries(bankHeights, 2, true, scratch)
-  for (let i = 0; i < count; i++) {
-    targets[i] = clamp(targets[i], 0, 1)
-    if (bankHeights[i] < 0) {
-      bankHeights[i] = 0
-    }
-  }
-
-  return { targets, bankHeights }
+  return { heights, tilts, widths }
 }
 
 /**
- * Rasterize one run corridor into the height buffer.
+ * Plan, grade and check ski runs, writing accepted ones into `data`.
  *
- * Each polyline segment is scan-converted as a capsule strip: for every grid
- * row in the strip, the horizontal column span is derived analytically from
- * the projection and perpendicular-distance inequalities, so only corridor
- * cells are touched. End caps and sharp bends rasterize disks. Every cell
- * keeps the strongest influence in a reusable packed scratch grid tagged with
- * the current run stamp; stale entries from earlier runs are ignored, so the
- * scratch grid never needs clearing. Deltas apply once per touched cell at
- * the end of the run.
- */
-function carveRun(
-  data: Float32Array,
-  resolution: number,
-  params: TerrainParams,
-  xs: Float64Array,
-  ys: Float64Array,
-  targets: Float64Array,
-  bankHeights: Float64Array,
-  scratch: CarveScratch,
-  runStamp: number,
-): void {
-  if (params.skiCarveDepth <= 0 || resolution < 3) {
-    return
-  }
-
-  const maxIndex = resolution - 1
-  const halfWidthPx = params.skiRunWidth * 0.5 * maxIndex
-  const outerRadiusPx = halfWidthPx * BANK_OUTER_END
-  if (outerRadiusPx <= 0) {
-    return
-  }
-
-  const outerRadiusSq = outerRadiusPx * outerRadiusPx
-  const invHalfWidthPx = 1 / halfWidthPx
-  const minInterior = 1
-  const maxInterior = maxIndex - 1
-  const islandBorderStored = params.islandMode ? Math.fround(params.islandBorderHeight) : NaN
-  const skipIslandBorder = params.islandMode
-
-  const best = scratch.best
-  let touched = scratch.touched
-  let nextValues = scratch.nextValues
-  let touchedCount = 0
-  const pisteTable = RADIAL_PROFILE.piste
-  const bankTable = RADIAL_PROFILE.bank
-  const priorityTable = RADIAL_PROFILE.priorityQuant
-
-  function writeCell(
-    row: number,
-    col: number,
-    distSq: number,
-    target: number,
-    bankHeight: number,
-  ): void {
-    if (distSq > outerRadiusSq) {
-      return
-    }
-    const q = Math.sqrt(distSq) * invHalfWidthPx
-    let tableIndex = (q * RADIAL_TABLE_INDEX_SCALE) | 0
-    if (tableIndex >= RADIAL_TABLE_SIZE) {
-      tableIndex = RADIAL_TABLE_SIZE - 1
-    }
-    const priorityQuant = priorityTable[tableIndex]
-    if (priorityQuant <= 0) {
-      return
-    }
-
-    const gridIndex = row * resolution + col
-    const existing = best[gridIndex]
-    const existingStamp = existing >>> STAMP_SHIFT
-    if (
-      existingStamp === runStamp &&
-      priorityQuant <= ((existing >>> PRIORITY_SHIFT) & PRIORITY_MASK)
-    ) {
-      return
-    }
-
-    const baseHeight = data[gridIndex]
-    if (skipIslandBorder && Math.abs(baseHeight - islandBorderStored) < 1e-7) {
-      return
-    }
-
-    if (existingStamp !== runStamp) {
-      if (touchedCount === touched.length) {
-        const nextCapacity = touched.length * 2
-        const grown = new Int32Array(nextCapacity)
-        grown.set(touched)
-        touched = grown
-        scratch.touched = touched
-        nextValues = new Float32Array(nextCapacity)
-        scratch.nextValues = nextValues
-      }
-      touched[touchedCount++] = gridIndex
-    }
-
-    const pisteWeight = pisteTable[tableIndex]
-    const bankWeight = bankTable[tableIndex]
-    const delta =
-      (target - baseHeight) * pisteWeight + bankHeight * bankWeight * (1 - pisteWeight)
-    let deltaQuant = Math.round(delta * DELTA_QUANT_SCALE)
-    if (deltaQuant > DELTA_QUANT_SCALE) {
-      deltaQuant = DELTA_QUANT_SCALE
-    } else if (deltaQuant < -DELTA_QUANT_SCALE) {
-      deltaQuant = -DELTA_QUANT_SCALE
-    }
-    best[gridIndex] =
-      (runStamp << STAMP_SHIFT) |
-      (priorityQuant << PRIORITY_SHIFT) |
-      (deltaQuant & 0xffff)
-  }
-
-  function rasterizeDisk(cx: number, cy: number, target: number, bankHeight: number): void {
-    const firstRow = Math.max(minInterior, Math.floor(cy - outerRadiusPx))
-    const lastRow = Math.min(maxInterior, Math.ceil(cy + outerRadiusPx))
-    for (let row = firstRow; row <= lastRow; row++) {
-      const dy = row - cy
-      const dySq = dy * dy
-      if (dySq > outerRadiusSq) {
-        continue
-      }
-      const halfSpan = Math.sqrt(outerRadiusSq - dySq)
-      const firstCol = Math.max(minInterior, Math.ceil(cx - halfSpan))
-      const lastCol = Math.min(maxInterior, Math.floor(cx + halfSpan))
-      for (let col = firstCol; col <= lastCol; col++) {
-        const dx = col - cx
-        writeCell(row, col, dx * dx + dySq, target, bankHeight)
-      }
-    }
-  }
-
-  function rasterizeSegment(
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-    target0: number,
-    target1: number,
-    bank0: number,
-    bank1: number,
-  ): void {
-    const segDx = x1 - x0
-    const segDy = y1 - y0
-    const lenSq = segDx * segDx + segDy * segDy
-    const segLen = Math.sqrt(lenSq)
-    if (segLen < 1e-9) {
-      return
-    }
-
-    const absDx = Math.abs(segDx)
-    const absDy = Math.abs(segDy)
-    const yHalf = (outerRadiusPx * absDx) / segLen
-    const firstRow = Math.max(
-      minInterior,
-      Math.floor(Math.min(y0, y1) - yHalf),
-    )
-    const lastRow = Math.min(
-      maxInterior,
-      Math.ceil(Math.max(y0, y1) + yHalf),
-    )
-    if (firstRow > lastRow) {
-      return
-    }
-
-    const horizontal = absDy < 1e-9
-    const vertical = absDx < 1e-9
-    const minX = Math.min(x0, x1)
-    const maxX = Math.max(x0, x1)
-    const minY = Math.min(y0, y1)
-    const maxY = Math.max(y0, y1)
-    const projSpan = horizontal ? 0 : (0.5 * lenSq) / absDx
-    const perpHalf =
-      horizontal || vertical ? 0 : (outerRadiusPx * segLen) / absDy
-    const invLenSq = 1 / lenSq
-
-    for (let row = firstRow; row <= lastRow; row++) {
-      let lo = 0
-      let hi = -1
-      if (horizontal) {
-        const dy = row - y0
-        if (dy < -outerRadiusPx || dy > outerRadiusPx) {
-          continue
-        }
-        lo = minX
-        hi = maxX
-      } else if (vertical) {
-        if (row < minY || row > maxY) {
-          continue
-        }
-        lo = x0 - outerRadiusPx
-        hi = x0 + outerRadiusPx
-      } else {
-        const ty = row - y0
-        const projCenter = x0 + (0.5 * lenSq - ty * segDy) / segDx
-        const perpCenter = x0 + (ty * segDx) / segDy
-        lo = Math.max(projCenter - projSpan, perpCenter - perpHalf)
-        hi = Math.min(projCenter + projSpan, perpCenter + perpHalf)
-        if (lo > hi) {
-          continue
-        }
-      }
-
-      const firstCol = Math.max(minInterior, Math.ceil(lo))
-      const lastCol = Math.min(maxInterior, Math.floor(hi))
-      if (firstCol > lastCol) {
-        continue
-      }
-
-      const rowTy = row - y0
-      for (let col = firstCol; col <= lastCol; col++) {
-        const tCol = col - x0
-        let t = (tCol * segDx + rowTy * segDy) * invLenSq
-        if (t < 0) {
-          t = 0
-        } else if (t > 1) {
-          t = 1
-        }
-        const closestX = x0 + segDx * t
-        const closestY = y0 + segDy * t
-        const ddx = col - closestX
-        const ddy = row - closestY
-        const distSq = ddx * ddx + ddy * ddy
-        if (distSq > outerRadiusSq) {
-          continue
-        }
-        writeCell(
-          row,
-          col,
-          distSq,
-          target0 + (target1 - target0) * t,
-          bank0 + (bank1 - bank0) * t,
-        )
-      }
-    }
-  }
-
-  const count = xs.length
-  const px = new Float64Array(count)
-  const py = new Float64Array(count)
-  for (let i = 0; i < count; i++) {
-    px[i] = xs[i] * maxIndex
-    py[i] = ys[i] * maxIndex
-  }
-
-  // Start cap.
-  rasterizeDisk(px[0], py[0], targets[0], bankHeights[0])
-
-  for (let i = 0; i < count - 1; i++) {
-    const x0 = px[i]
-    const y0 = py[i]
-    const x1 = px[i + 1]
-    const y1 = py[i + 1]
-    rasterizeSegment(
-      x0,
-      y0,
-      x1,
-      y1,
-      targets[i],
-      targets[i + 1],
-      bankHeights[i],
-      bankHeights[i + 1],
-    )
-    if (i < count - 2) {
-      const nx = px[i + 2]
-      const ny = py[i + 2]
-      const ax = x1 - x0
-      const ay = y1 - y0
-      const bx = nx - x1
-      const by = ny - y1
-      const lenA = Math.sqrt(ax * ax + ay * ay)
-      const lenB = Math.sqrt(bx * bx + by * by)
-      if (lenA > 1e-9 && lenB > 1e-9) {
-        const joinCosine = (ax * bx + ay * by) / (lenA * lenB)
-        if (joinCosine < SHARP_JOIN_COS_THRESHOLD) {
-          rasterizeDisk(x1, y1, targets[i + 1], bankHeights[i + 1])
-        }
-      }
-    }
-  }
-
-  // End cap.
-  rasterizeDisk(px[count - 1], py[count - 1], targets[count - 1], bankHeights[count - 1])
-
-  for (let i = 0; i < touchedCount; i++) {
-    const gridIndex = touched[i]
-    const packed = best[gridIndex]
-    let deltaQuant = packed & 0xffff
-    if (deltaQuant >= 0x8000) {
-      deltaQuant -= 0x10000
-    }
-    const next = data[gridIndex] + deltaQuant / DELTA_QUANT_SCALE
-    data[gridIndex] = next < 0 ? 0 : next > 1 ? 1 : next
-  }
-
-  // Relax the freshly carved corridor with a Jacobi 8-neighbour smoothing pass
-  // (applied twice, border ring excluded) so steep cross-slopes and fine
-  // rasterisation steps do not leave saw-tooth walls along the piste edges.
-  // Only touched cells are read/written; untouched terrain and the border ring
-  // stay bit-identical.
-  if (CARVE_SMOOTH_PASSES > 0 && touchedCount > 0 && resolution >= 3) {
-    for (let pass = 0; pass < CARVE_SMOOTH_PASSES; pass++) {
-      for (let i = 0; i < touchedCount; i++) {
-        const gridIndex = touched[i]
-        const north = gridIndex - resolution
-        const south = gridIndex + resolution
-        const orth =
-          data[gridIndex - 1] +
-          data[gridIndex + 1] +
-          data[north] +
-          data[south]
-        const diag =
-          data[north - 1] +
-          data[north + 1] +
-          data[south - 1] +
-          data[south + 1]
-        const average = (orth + 0.5 * diag) / 6
-        const center = data[gridIndex]
-        let smoothed = center + (average - center) * CARVE_SMOOTH_STRENGTH
-        if (smoothed < 0) {
-          smoothed = 0
-        } else if (smoothed > 1) {
-          smoothed = 1
-        }
-        nextValues[i] = smoothed
-      }
-      for (let i = 0; i < touchedCount; i++) {
-        data[touched[i]] = nextValues[i]
-      }
-    }
-  }
-}
-
-/**
- * Generate ski hubs and linked runs, carving them into `data` in place.
- *
- * Returns the resolved hubs (top/bottom) and run polylines for previewing.
- * Deterministic for identical parameters; consumes its own seeded PRNG and
- * permutation so the base terrain PRNG stream is untouched. When carve depth
- * is 0 the height samples are left bit-identical.
+ * `data` must already include every other terrain pass: nothing may change it
+ * afterwards, because each run is checked on exactly this result.
+ * `onProgress` is told how many of the requested runs have been dealt with.
  */
 export function applySkiSlopes(
   data: Float32Array,
   resolution: number,
   params: TerrainParams,
+  onProgress?: (done: number, total: number) => void,
 ): SkiSlopesData {
-  const seed32 = seedToUint32(params.seed)
-  const random = mulberry32((seed32 ^ 0x6c8e9cf5) >>> 0)
-  const permutation = createPermutation((seed32 ^ 0x3c6ef372) >>> 0)
-  const { sampleHeight } = createSampleHelpers(data, resolution)
+  const issues: SkiDiagnosticIssue[] = []
+  const requests = listRequests(params)
+  const hubs: Hub[] = []
+  const accepted: AcceptedRun[] = []
+  const finish = (): SkiSlopesData => describe(hubs, accepted, requests.length, issues, params)
 
-  const { topHubs, bottomHubs } = resolveHubs(params, sampleHeight, random)
-  const hubs = [...topHubs, ...bottomHubs]
-  const targetRuns = getSkiRunTarget(
-    params.skiMountainScale,
-    topHubs.length,
-    bottomHubs.length,
-  )
-
-  interface PreparedRun {
-    xs: Float64Array
-    ys: Float64Array
-    targets: Float64Array | null
-    bankHeights: Float64Array | null
+  const size = getMapSizeMeters(resolution)
+  const map: SkiMap = {
+    data,
+    resolution,
+    size,
+    cell: size / (resolution - 1),
+    heightScale: params.worldHeight,
   }
-
-  const runs: SkiRun[] = []
-  const prepared: PreparedRun[] = []
-  const topCount = topHubs.length
-  const bottomCount = bottomHubs.length
-  const baseSteepness = params.skiBaseSteepness
-  const variation = params.skiSteepnessVariation
-  const initialTouched = Math.min(resolution * resolution, 4096)
-  const carveScratch: CarveScratch | null =
-    params.skiCarveDepth > 0
-      ? {
-          best: new Int32Array(resolution * resolution),
-          touched: new Int32Array(initialTouched),
-          nextValues: new Float32Array(initialTouched),
-        }
-      : null
-
-  // Phase 1: route every run and pre-compute carve targets against the same
-  // untouched mountain field, so earlier carved pistes never distort the
-  // elevation/slope sampling of later runs.
-  const planner = createRoutePlanner(params, sampleHeight, resolution)
-  const potentialCache = new Map<string, Float64Array>()
-  for (let runIndex = 0; runIndex < targetRuns; runIndex++) {
-    const topIndex = runIndex % topCount
-    const cycle = Math.floor(runIndex / topCount)
-    const bottomIndex = (cycle + runIndex) % bottomCount
-    const topHub = topHubs[topIndex]
-    const bottomHub = bottomHubs[bottomIndex]
-
-    const steepJitter = random() * 2 - 1
-    const steepness = clamp(baseSteepness * (1 + steepJitter * variation * 0.65), 0.1, 3.5)
-    const relativeScore = variation <= 0 ? 0.5 : 0.5 + 0.5 * steepJitter
-    const absoluteScore = clamp((steepness - 0.45) / 1.8, 0, 1)
-    const difficulty = clamp(0.65 * relativeScore + 0.35 * absoluteScore, 0, 1)
-
-    const profileJitter = random() * 2 - 1
-    const relativeSteepness = steepness / Math.max(baseSteepness, 0.1)
-    const gamma = clamp(
-      1.55 - 0.55 * relativeSteepness + profileJitter * 0.18,
-      0.5,
-      1.85,
-    )
-
-    const islandConstrained =
-      params.islandMode &&
-      2 * Math.hypot(topHub.x - 0.5, topHub.y - 0.5) <= params.islandRadius + 0.012 &&
-      2 * Math.hypot(bottomHub.x - 0.5, bottomHub.y - 0.5) <= params.islandRadius + 0.012
-    const potentialKey = `${bottomHub.id}:${islandConstrained ? 1 : 0}`
-    let potential = potentialCache.get(potentialKey)
-    if (!potential) {
-      potential = computeRoutePotential(planner, params, bottomHub, islandConstrained)
-      potentialCache.set(potentialKey, potential)
-    }
-    const { xs, ys } = buildRunPath(
-      topHub,
-      bottomHub,
-      params,
-      random,
-      permutation,
-      runIndex,
-      sampleHeight,
-      resolution,
-      potential,
-    )
-    const length = polylineLength(xs, ys)
-    const points = new Array<{ x: number; y: number }>(xs.length)
-    for (let i = 0; i < xs.length; i++) {
-      points[i] = { x: xs[i], y: ys[i] }
-    }
-
-    let targets: Float64Array | null = null
-    let bankHeights: Float64Array | null = null
-    if (carveScratch !== null) {
-      const metadata = computeRunCarveMetadata(
-        xs,
-        ys,
-        params,
-        steepness,
-        gamma,
-        sampleHeight,
-        resolution,
-      )
-      targets = metadata.targets
-      bankHeights = metadata.bankHeights
-    }
-    prepared.push({ xs, ys, targets, bankHeights })
-
-    runs.push({
-      id: `run-${runIndex + 1}`,
-      topHubId: topHub.id,
-      bottomHubId: bottomHub.id,
-      points,
-      steepness,
-      difficulty,
-      width: params.skiRunWidth,
-      length,
+  const limits = getSkiLimits(params)
+  const margin = limits.width / 2 + (limits.cutFill / limits.step) * map.cell + 20
+  if (size <= 4 * margin || resolution < 33) {
+    issues.push({ code: 'no_mountain', message: `A ${size} m map is too small for a ski run.` })
+    return finish()
+  }
+  const water = params.islandMode ? Math.fround(params.islandBorderHeight) : null
+  const grid = createRouteGrid(map)
+  const relief = measureRelief(grid)
+  if (relief.range < MIN_RELIEF) {
+    issues.push({
+      code: 'no_mountain',
+      message: `The terrain only rises ${relief.range.toFixed(0)} m, which is not enough for a ski run.`,
     })
+    return finish()
   }
 
-  // Phase 2: carve the prepared corridors into the height buffer in run order.
-  if (carveScratch !== null) {
-    for (let runIndex = 0; runIndex < prepared.length; runIndex++) {
-      const entry = prepared[runIndex]
-      if (entry.targets === null || entry.bankHeights === null) {
-        continue
-      }
-      if (runIndex > 0 && runIndex % RUN_STAMP_COUNT === 0) {
-        carveScratch.best.fill(0)
-      }
-      carveRun(
-        data,
-        resolution,
-        params,
-        entry.xs,
-        entry.ys,
-        entry.targets,
-        entry.bankHeights,
-        carveScratch,
-        (runIndex % RUN_STAMP_COUNT) + 1,
-      )
+  const { count, spacing } = grid
+  const access = new Uint16Array(count * count)
+  if (water !== null) {
+    for (let i = 0; i < access.length; i++) {
+      const row = Math.min(resolution - 1, Math.round((Math.floor(i / count) * spacing) / map.cell))
+      const column = Math.min(resolution - 1, Math.round(((i % count) * spacing) / map.cell))
+      if (data[row * resolution + column] <= water + 0.002) access[i] = ACCESS_BLOCKED
+    }
+  }
+  const nodeAt = (x: number, y: number) =>
+    Math.round(y / spacing) * count + Math.round(x / spacing)
+
+  const addHub = (
+    kind: SkiHub['kind'],
+    source: SkiHub['source'],
+    px: number,
+    py: number,
+    id?: string,
+  ): Hub => {
+    const number = hubs.filter((hub) => hub.kind === kind && hub.source === source).length + 1
+    let name = id?.trim() || `${source}-${kind}-${number}`
+    while (hubs.some((hub) => hub.id === name)) name += '-2'
+    const hub: Hub = {
+      id: name,
+      kind,
+      source,
+      x: px / size,
+      y: py / size,
+      px,
+      py,
+      access: 1 + (hubs.length % (ACCESS_BLOCKED - 1)),
+      uses: 0,
+      surface: null,
+    }
+    hubs.push(hub)
+    return hub
+  }
+
+  const manual: readonly SkiManualHub[] = params.skiHubMode === 'auto' ? [] : params.skiManualHubs
+  for (const hub of manual) {
+    addHub(hub.kind, 'manual', hub.x * size, hub.y * size, hub.id)
+  }
+  const useAuto = params.skiHubMode !== 'manual'
+  if (!useAuto) {
+    const missing = (['top', 'bottom'] as const).filter(
+      (kind) => !hubs.some((hub) => hub.kind === kind),
+    )
+    if (missing.length > 0) {
+      issues.push({
+        code: 'no_hubs',
+        message: `Manual mode needs at least one ${missing.join(' and one ')} hub.`,
+      })
+      return finish()
     }
   }
 
-  return { hubs, topHubs, bottomHubs, runs }
+  const spots = useAuto
+    ? findTopHubs(grid, relief, margin, size, (x, y) => access[nodeAt(x, y)] === ACCESS_FREE, hubs)
+    : []
+  const tops = createTops(
+    [
+      ...hubs.filter((hub) => hub.kind === 'top').map((hub) => ({ px: hub.px, py: hub.py, hub })),
+      ...spots.map((spot) => ({ ...spot, hub: null })),
+    ],
+    (x, y) => sampleGrid(grid, grid.heights, x, y),
+  )
+  if (tops.length === 0) {
+    issues.push({ code: 'no_mountain', message: 'There is no high ground to start a run from.' })
+    return finish()
+  }
+
+  const builder = new SlopeBuilder(map, limits, water)
+  const planner = createRoutePlanner(map, grid, limits)
+  /** Why each top was given up, per difficulty; `null` when no route was found. */
+  const failures: Record<SkiDifficulty, Map<string, { problem: SkiProblem | null; count: number }>> =
+    { easy: new Map(), intermediate: new Map(), hard: new Map() }
+  const drops = DROP_SHARES.map((share) => relief.range * share)
+  if (drops[drops.length - 1] > MIN_DROP) drops.push(MIN_DROP)
+  const shortest = drops[drops.length - 1]
+  const rounds: Round[] = [
+    { name: 'placed', minDrop: shortest, placedOnly: true },
+    ...drops.map((minDrop) => ({ name: String(minDrop), minDrop, placedOnly: false })),
+  ]
+
+  const nearUsedTop = (x: number, y: number) =>
+    hubs.some(
+      (hub) =>
+        hub.kind === 'top' &&
+        hub.uses > 0 &&
+        Math.hypot(hub.px - x, hub.py - y) < HUB_NEIGHBOURHOOD,
+    )
+
+  const highestEnd = relief.base + relief.range * BOTTOM_RELIEF_SHARE
+  /** Height above the valley of every point a run may end at, else `Infinity`. */
+  const endHeights = Float32Array.from(grid.heights, (height, i) => {
+    const above = height - relief.valley[i]
+    return height > highestEnd || above > VALLEY_RISE ? Infinity : above
+  })
+  /** Extra cost of ending beside a bottom hub in use instead of at it. */
+  const crowding = new Float32Array(count * count)
+  function crowd(hub: Hub): void {
+    const reach = Math.ceil(HUB_NEIGHBOURHOOD / spacing)
+    const column = Math.round(hub.px / spacing)
+    const row = Math.round(hub.py / spacing)
+    for (let r = Math.max(0, row - reach); r <= Math.min(count - 1, row + reach); r++) {
+      for (let c = Math.max(0, column - reach); c <= Math.min(count - 1, column + reach); c++) {
+        if (Math.hypot(c * spacing - hub.px, r * spacing - hub.py) < HUB_NEIGHBOURHOOD) {
+          crowding[r * count + c] = CROWDING_COST
+        }
+      }
+    }
+  }
+
+  const penalty = new Float32Array(count * count)
+
+  function addRun(difficulty: SkiDifficulty): Omit<SkiDiagnosticIssue, 'difficulty'> | null {
+    const target = slopeOf(SKI_GRADIENTS[difficulty].target)
+    const endCost = useAuto
+      ? endHeights.map((above, i) => (DESCENT_REWARD * above) / target + crowding[i])
+      : null
+    const ends: RouteEnd[] = []
+    const endHubs: Hub[] = []
+    for (const hub of hubs) {
+      if (hub.kind !== 'bottom') continue
+      endHubs.push(hub)
+      const ground = sampleGrid(grid, grid.heights, hub.px, hub.py)
+      const above = Math.max(0, ground - sampleGrid(grid, relief.valley, hub.px, hub.py))
+      // Hubs placed by hand should be used before any other place to stop.
+      const bonus = hub.source === 'manual' && hub.uses === 0 ? 1e6 : SHARED_BOTTOM_BONUS
+      ends.push({
+        x: hub.px,
+        y: hub.py,
+        access: hub.access,
+        surface: hub.surface,
+        cost: (DESCENT_REWARD * above) / target - bonus,
+      })
+    }
+    const heightOf = (top: Top) =>
+      sampleGrid(grid, grid.heights, top.px, top.py) - relief.base
+    const isLow = (top: Top) =>
+      top.hub?.source !== 'manual' && heightOf(top) < relief.range * TOP_RELIEF_SHARE
+    const isWaiting = (hub: Hub | null) => hub?.source === 'manual' && hub.uses === 0
+    const rank = (top: Top) => {
+      return (
+        heightOf(top) -
+        (top.hub?.uses ?? 0) * REUSE_HANDICAP -
+        (top.hub === null && nearUsedTop(top.px, top.py) ? CROWDING_HANDICAP : 0)
+      )
+    }
+    for (const round of rounds) {
+      const { minDrop, placedOnly } = round
+      if (placedOnly && !hubs.some(isWaiting)) continue
+      const key = keyOf(difficulty, round)
+      const order = tops
+        .filter((top) => heightOf(top) >= minDrop && !top.exhausted.has(key))
+        .map((top) => ({ top, rank: rank(top), low: isLow(top) }))
+        // Hubs placed by hand go first, then high ground before lower shoulders;
+        // among those the mountain with the fewest runs.
+        .sort(
+          (a, b) =>
+            Number(isWaiting(b.top.hub)) - Number(isWaiting(a.top.hub)) ||
+            Number(a.low) - Number(b.low) ||
+            a.top.mountain.runs - b.top.mountain.runs ||
+            b.rank - a.rank,
+        )
+      for (const { top } of order) {
+        const zone = access[nodeAt(top.px, top.py)]
+        if (zone !== ACCESS_FREE && zone !== top.hub?.access) giveUp(top, key, difficulty, null)
+      }
+      for (const first of order) {
+        let previous: LocatedProblem | null = null
+        for (let attempt = 0; !first.top.exhausted.has(key); attempt++) {
+          // Search from this top and its neighbours at once: where no route
+          // leaves any of them, one search is enough to know. Hubs placed by
+          // hand are searched from alone, because they have to be used.
+          const group = order.filter(
+            ({ top, low }) =>
+              top === first.top ||
+              (!isWaiting(first.top.hub) &&
+                !isWaiting(top.hub) &&
+                low === first.low &&
+                !top.exhausted.has(key) &&
+                top.mountain === first.top.mountain &&
+                Math.hypot(top.px - first.top.px, top.py - first.top.py) < TOP_GROUP_RADIUS),
+          )
+          group.sort((a, b) => Number(b === first) - Number(a === first) || b.rank - a.rank)
+          group.length = Math.min(group.length, MAX_STARTS)
+          const bestRank = Math.max(...group.map((entry) => entry.rank))
+          const starts = group.map(({ top, rank }) => ({
+            x: top.px,
+            y: top.py,
+            cost: ((bestRank - rank) * TOP_REWARD) / target,
+            access: top.hub?.access ?? ACCESS_BLOCKED - 1,
+            surface: top.hub?.surface,
+          }))
+          const search = (leastDrop: number) =>
+            planner.find({
+              starts,
+              ends,
+              endCost,
+              highestEnd,
+              access,
+              penalty,
+              targetSlope: target,
+              maxSlope: slopeOf(SKI_GRADIENTS[difficulty].max - GRADIENT_MARGIN),
+              minSlope: slopeOf(MIN_GRADIENT),
+              minDrop: leastDrop,
+              margin,
+            })
+          // Where not even a short run finds a way down, no longer one will.
+          let route: PlannedRoute | null = null
+          if (!group.some(({ top }) => top.passable.has(difficulty))) {
+            route = search(shortest)
+            if (route === null) {
+              for (const every of rounds) {
+                for (const { top } of group) giveUp(top, keyOf(difficulty, every), difficulty, null)
+              }
+              break
+            }
+            group[route.start].top.passable.add(difficulty)
+          }
+          if (route === null || route.drop < minDrop) route = search(minDrop)
+          const endHub = route !== null && route.end >= 0 ? endHubs[route.end] : null
+          if (
+            route === null ||
+            (placedOnly && !isWaiting(group[route.start].top.hub) && !isWaiting(endHub))
+          ) {
+            for (const { top } of group) giveUp(top, key, difficulty, null)
+            break
+          }
+          const { top } = group[route.start]
+          const problem = tryRun(difficulty, top, route, endHub)
+          if (problem === null) {
+            penalty.fill(0)
+            return null
+          }
+          // Failing twice in one place, or right at the start, will not improve.
+          const stuck = (x: number, y: number) =>
+            Math.hypot(problem.x - x, problem.y - y) < RETRY_RADIUS
+          if (
+            attempt + 1 >= ATTEMPTS_PER_TOP ||
+            stuck(top.px, top.py) ||
+            (previous !== null && stuck(previous.x, previous.y))
+          ) {
+            giveUp(top, key, difficulty, problem)
+          }
+          previous = problem
+          discourage(problem)
+        }
+        penalty.fill(0)
+      }
+    }
+    const [common] = [...failures[difficulty].values()].sort((a, b) => b.count - a.count)
+    if (common?.problem) return { code: common.problem.code, message: common.problem.message }
+    return {
+      code: 'no_route',
+      message:
+        (!useAuto
+          ? 'No way down between your hubs'
+          : accepted.length === 0
+            ? 'No way down from the high ground'
+            : 'No free way down is left that') +
+        ` stays under ${SKI_GRADIENTS[difficulty].max}° without breaking the side tilt, cut and fill or blending limits.`,
+    }
+  }
+
+  /** Later runs only take up more room, so trying a top again is pointless. */
+  function giveUp(
+    top: Top,
+    key: string,
+    difficulty: SkiDifficulty,
+    problem: SkiProblem | null,
+  ): void {
+    top.exhausted.add(key)
+    const code = problem?.code ?? 'no_route'
+    const known = failures[difficulty].get(code)
+    if (known === undefined) failures[difficulty].set(code, { problem, count: 1 })
+    else known.count++
+  }
+
+  function discourage(problem: LocatedProblem): void {
+    const reach = Math.ceil(RETRY_RADIUS / spacing)
+    const column = Math.round(problem.x / spacing)
+    const row = Math.round(problem.y / spacing)
+    for (let r = Math.max(0, row - reach); r <= Math.min(count - 1, row + reach); r++) {
+      for (let c = Math.max(0, column - reach); c <= Math.min(count - 1, column + reach); c++) {
+        const distance = Math.hypot(c - column, r - row) * spacing
+        if (distance < RETRY_RADIUS) {
+          penalty[r * count + c] += RETRY_PENALTY * (1 - distance / RETRY_RADIUS)
+        }
+      }
+    }
+  }
+
+  /** Grade a planned route, keeping it only if everything passes. */
+  function tryRun(
+    difficulty: SkiDifficulty,
+    top: Top,
+    route: PlannedRoute,
+    endHub: Hub | null,
+  ): LocatedProblem | null {
+    const finished = finishPath(route, endHub)
+    const path = endHub === null ? stopBeforeValley(map, finished, limits.width) : finished
+    const fail = (problem: SkiProblem): LocatedProblem => {
+      return { ...problem, x: path.xs[problem.index], y: path.ys[problem.index] }
+    }
+    const shape = checkShape(path, limits)
+    if (shape !== null) return fail(shape)
+    for (const run of accepted) {
+      const shared: { x: number; y: number }[] = []
+      if (top.hub !== null && run.top === top.hub) shared.push({ x: top.px, y: top.py })
+      if (endHub !== null && run.bottom === endHub) shared.push({ x: endHub.px, y: endHub.py })
+      const separation = checkSeparation(path, run.path, shared, limits)
+      if (separation !== null) return fail(separation)
+    }
+    const graded = gradePiste(builder, path, difficulty, limits)
+    if ('code' in graded) return fail(graded)
+
+    const id = accepted.length + 1
+    const area = builder.windowAround(path)
+    const undo = builder.save(area)
+    builder.addPiste(id, path, graded)
+    builder.rebuild(area, builder.spansAround(path, area))
+    const { widths } = graded
+    const figures: RunFigures = { averageSlope: 0, maxSlope: 0, drop: 0 }
+    let problem =
+      checkWidths(widths, path.spacing, limits) ??
+      checkSurface(builder.final, path, widths, difficulty, limits, figures)
+    if (problem === null) {
+      const spoiled = accepted.some(
+        (run) =>
+          windowsOverlap(run.area, area) &&
+          checkSurface(builder.final, run.path, run.widths, run.difficulty, limits) !== null,
+      )
+      if (spoiled) {
+        problem = {
+          code: 'separation',
+          message: 'The run would disturb the surface of another piste.',
+          index: path.xs.length >> 1,
+        }
+      }
+    }
+    if (problem !== null) {
+      undo()
+      return fail(problem)
+    }
+
+    const topHub = top.hub ?? addHub('top', 'auto', top.px, top.py)
+    top.hub = topHub
+    const last = path.xs.length - 1
+    const bottomHub = endHub ?? addHub('bottom', 'auto', path.xs[last], path.ys[last])
+    topHub.surface ??= hubSurface(builder.final, path, 0, widths[0])
+    bottomHub.surface ??= hubSurface(builder.final, path, last, widths[last])
+    top.mountain.runs++
+    topHub.uses++
+    if (bottomHub.uses++ === 0) crowd(bottomHub)
+    accepted.push({ difficulty, top: topHub, bottom: bottomHub, path, widths, figures, area })
+    reserve(path, topHub, bottomHub)
+    return null
+  }
+
+  /** Close the ground around a new run to later ones, except beside its hubs. */
+  function reserve(path: SkiPath, topHub: Hub, bottomHub: Hub): void {
+    const clearance = limits.width + limits.gap + spacing
+    const reach = Math.ceil(clearance / spacing)
+    for (let i = 0; i < path.xs.length; i += 4) {
+      const x = path.xs[i]
+      const y = path.ys[i]
+      const column = Math.round(x / spacing)
+      const row = Math.round(y / spacing)
+      for (let r = Math.max(0, row - reach); r <= Math.min(count - 1, row + reach); r++) {
+        for (let c = Math.max(0, column - reach); c <= Math.min(count - 1, column + reach); c++) {
+          if (Math.hypot(c * spacing - x, r * spacing - y) > clearance) continue
+          const node = r * count + c
+          const shared = [topHub, bottomHub].find(
+            (hub) => Math.hypot(c * spacing - hub.px, r * spacing - hub.py) < MERGE_RADIUS - spacing,
+          )
+          if (access[node] !== ACCESS_BLOCKED) access[node] = shared?.access ?? ACCESS_BLOCKED
+        }
+      }
+    }
+  }
+
+  const refused = new Map<SkiDifficulty, Omit<SkiDiagnosticIssue, 'difficulty'>>()
+  for (const [done, difficulty] of requests.entries()) {
+    onProgress?.(done, requests.length)
+    // Later runs only take up more room, so a refusal stands.
+    const problem = refused.get(difficulty) ?? addRun(difficulty)
+    if (problem !== null) {
+      refused.set(difficulty, problem)
+      issues.push({ ...problem, difficulty })
+    }
+  }
+
+  if (accepted.length > 0) {
+    if (!builder.respectsLimits()) {
+      // Cannot happen by construction; keep the original terrain if it ever does.
+      accepted.length = 0
+      issues.push({
+        code: 'added_step',
+        message: 'The runs were removed because blending them broke a height limit.',
+      })
+    } else {
+      data.set(builder.final.data)
+    }
+  }
+  for (const hub of hubs) {
+    if (hub.source === 'manual' && hub.uses === 0) {
+      issues.push({
+        code: 'hub_unused',
+        hubId: hub.id,
+        message: `No run could use the ${hub.kind} hub "${hub.id}".`,
+      })
+    }
+  }
+  return finish()
+}
+
+function describe(
+  hubs: readonly Hub[],
+  accepted: readonly AcceptedRun[],
+  requestedRuns: number,
+  issues: SkiDiagnosticIssue[],
+  params: TerrainParams,
+): SkiSlopesData {
+  const publicHubs = hubs.map(({ id, kind, source, x, y }): SkiHub => ({ id, kind, source, x, y }))
+  const runs = accepted.map(({ difficulty, top, bottom, path, widths, figures }, i): SkiRun => {
+    const size = getMapSizeMeters(params.resolution)
+    return {
+      id: `run-${i + 1}`,
+      topHubId: top.id,
+      bottomHubId: bottom.id,
+      difficulty,
+      points: Array.from(path.xs, (x, k) => ({ x: x / size, y: path.ys[k] / size })),
+      width: params.skiRunWidth,
+      widths: Array.from(widths),
+      length: path.spacing * (path.xs.length - 1),
+      ...figures,
+    }
+  })
+  return {
+    hubs: publicHubs,
+    topHubs: publicHubs.filter(({ kind }) => kind === 'top'),
+    bottomHubs: publicHubs.filter(({ kind }) => kind === 'bottom'),
+    runs,
+    diagnostics: { requestedRuns, acceptedRuns: runs.length, issues },
+  }
 }
