@@ -1,4 +1,5 @@
 import { createRawFileName } from '../engine/exportRaw.ts'
+import { createSkiDataFileName } from '../engine/exportSkiData.ts'
 import { formatDuration, formatFileSize } from '../format.ts'
 import type { ByteOrder, Seed } from '../types/terrain.ts'
 import { SegmentedControl } from './SegmentedControl.tsx'
@@ -20,6 +21,9 @@ export interface ExportPanelProps {
   onByteOrderChange: (order: ByteOrder) => void
   onFlipYChange: (flipY: boolean) => void
   onExport: () => void
+  /** Whether the finished terrain has ski runs or lift hubs. */
+  hasSkiData: boolean
+  onExportSkiData: () => void
   width: number
   height: number
   seed: Seed
@@ -35,12 +39,15 @@ export function ExportPanel({
   onByteOrderChange,
   onFlipYChange,
   onExport,
+  hasSkiData,
+  onExportSkiData,
   width,
   height,
   seed,
   exportNotice,
 }: ExportPanelProps) {
   const canExport = status === 'ready'
+  const canExportSkiData = canExport && hasSkiData
   const fileName = createRawFileName({ width, height, seed })
   const fileSize = formatFileSize(width * height * 2)
 
@@ -121,6 +128,20 @@ export function ExportPanel({
         Export .RAW
       </button>
 
+      <button
+        type="button"
+        disabled={!canExportSkiData}
+        onClick={onExportSkiData}
+        className="mt-2 flex w-full items-center justify-center rounded-xl border border-stone-700 bg-stone-950/50 px-4 py-2.5 text-sm font-medium text-stone-200 transition hover:border-emerald-400/50 hover:text-emerald-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300 disabled:cursor-not-allowed disabled:border-stone-800 disabled:text-stone-500"
+      >
+        Export Ski Data
+      </button>
+      <p className="mt-1.5 text-xs leading-5 text-stone-500">
+        {canExport && !hasSkiData
+          ? 'This terrain has no ski runs or lift hubs to export.'
+          : 'Ski runs and lift hubs as JSON, in metres from the terrain’s south-west corner.'}
+      </p>
+
       <div className="mt-3 space-y-1 text-xs" aria-live="polite">
         {status === 'ready' && (
           <p className="flex items-center gap-2 text-emerald-300">
@@ -145,7 +166,10 @@ export function ExportPanel({
         )}
 
         {status === 'ready' && (
-          <p className="font-mono text-[11px] break-all text-stone-500">Will save {fileName}</p>
+          <p className="font-mono text-[11px] break-all text-stone-500">
+            Will save {fileName}
+            {canExportSkiData && ` or ${createSkiDataFileName({ width, height, seed })}`}
+          </p>
         )}
         {exportNotice !== null && (
           <p className="text-[11px] break-all text-emerald-300">{exportNotice}</p>

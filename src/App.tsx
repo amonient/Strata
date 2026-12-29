@@ -9,6 +9,7 @@ import type { PreviewKind } from './components/PreviewPanel.tsx'
 import { ShapingControls } from './components/ShapingControls.tsx'
 import { UnityImportReference } from './components/UnityImportReference.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
+import { downloadSkiData, hasSkiData } from './engine/exportSkiData.ts'
 import { generateHeightmapInWorker } from './engine/heightmapWorkerClient.ts'
 import type { SkiProgress } from './engine/workerProtocol.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
@@ -69,6 +70,7 @@ function createGenerationKey(params: TerrainParams): string {
 interface GeneratedTerrain {
   heightmap: Heightmap
   seed: Seed
+  worldHeight: number
   softened: boolean
   generationMs: number
 }
@@ -141,6 +143,7 @@ export default function App() {
           setResult({
             heightmap,
             seed: params.seed,
+            worldHeight: params.worldHeight,
             softened: params.softenMountains,
             generationMs: performance.now() - startedAt,
           })
@@ -340,6 +343,25 @@ export default function App() {
     }
   }
 
+  function handleExportSkiData() {
+    if (status !== 'ready' || result === null) {
+      return
+    }
+
+    try {
+      const fileName = downloadSkiData(result.heightmap, {
+        worldHeight: result.worldHeight,
+        name: 'mountain',
+        seed: result.seed,
+      })
+      setExportNotice(`Saved ${fileName}`)
+    } catch (error) {
+      setExportNotice(
+        `Ski data export failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
   return (
     <div className="min-h-screen bg-stone-950 text-stone-100 selection:bg-emerald-400/30 selection:text-emerald-50">
       <div
@@ -418,6 +440,8 @@ export default function App() {
               onByteOrderChange={handleByteOrderChange}
               onFlipYChange={handleFlipYChange}
               onExport={handleExport}
+              hasSkiData={hasSkiData(result?.heightmap)}
+              onExportSkiData={handleExportSkiData}
               width={resolution}
               height={resolution}
               seed={result?.seed ?? resolvedSeed}

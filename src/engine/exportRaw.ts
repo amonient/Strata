@@ -178,30 +178,14 @@ export function createRawFileName({
 }
 
 /**
- * Encode and download a Unity-ready RAW heightmap in the browser.
- *
- * Defaults: little-endian ("Windows"), bottom-to-top rows (`flipY: true`), and
- * a name such as `mountain_2049x2049_seed-1234.raw`. Returns the filename used.
- * The generated buffer is released from its object URL after the download
- * starts. This function must run in a browser (it needs DOM and Blob URLs).
+ * Download a Blob under the given filename. Needs a browser. The object URL is
+ * released once the download has started.
  */
-export function downloadRawHeightmap(
-  heightmap: Heightmap,
-  options: DownloadRawOptions = {},
-): string {
+export function downloadBlob(blob: Blob, fileName: string): void {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    throw new Error('downloadRawHeightmap can only be used in a browser environment.')
+    throw new Error('Files can only be downloaded in a browser environment.')
   }
 
-  const buffer = encodeRawHeightmap(heightmap, options)
-  const fileName = createRawFileName({
-    width: heightmap.width,
-    height: heightmap.height,
-    name: options.name,
-    seed: options.seed,
-  })
-
-  const blob = new Blob([buffer], { type: 'application/octet-stream' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
 
@@ -218,6 +202,28 @@ export function downloadRawHeightmap(
     // Give the browser time to start reading the Blob before releasing the URL.
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+}
 
+/**
+ * Encode and download a Unity-ready RAW heightmap in the browser.
+ *
+ * Defaults: little-endian ("Windows"), bottom-to-top rows (`flipY: true`), and
+ * a name such as `mountain_2049x2049_seed-1234.raw`. Returns the filename used.
+ * The generated buffer is released from its object URL after the download
+ * starts. This function must run in a browser (it needs DOM and Blob URLs).
+ */
+export function downloadRawHeightmap(
+  heightmap: Heightmap,
+  options: DownloadRawOptions = {},
+): string {
+  const buffer = encodeRawHeightmap(heightmap, options)
+  const fileName = createRawFileName({
+    width: heightmap.width,
+    height: heightmap.height,
+    name: options.name,
+    seed: options.seed,
+  })
+
+  downloadBlob(new Blob([buffer], { type: 'application/octet-stream' }), fileName)
   return fileName
 }
