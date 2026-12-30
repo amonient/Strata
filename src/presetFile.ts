@@ -5,7 +5,10 @@ import {
   MIN_MOUNTAIN_SIZE,
 } from './engine/mountainLayout.ts'
 import { countRequestedRuns } from './engine/generateSkiSlopes.ts'
+import { DEFAULT_FOREST, FOREST_RANGES } from './engine/forests.ts'
+import type { ForestSettings } from './engine/forests.ts'
 import { MAX_TOTAL_RUNS, SKI_RANGES } from './engine/skiRules.ts'
+import { CENTRE_TILE, isTileIndex } from './engine/tiles.ts'
 import { MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './engine/worldScale.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
 import {
@@ -21,7 +24,7 @@ import {
 } from './presets.ts'
 import type { ExportSettings, ShapingParams } from './presets.ts'
 import { SUPPORTED_RESOLUTIONS } from './types/terrain.ts'
-import type { SkiManualHub, StandardResolution } from './types/terrain.ts'
+import type { SkiManualHub, StandardResolution, TerrainTile } from './types/terrain.ts'
 
 /** Marker stored in exported preset files so unrelated JSON is rejected. */
 export const PRESET_FILE_FORMAT = 'strata-preset'
@@ -41,7 +44,10 @@ export interface PresetPreviewSettings {
 export interface PresetFileState {
   resolution: StandardResolution
   seedInput: string
+  /** Selected terrain in the grid of neighbours. */
+  tile: TerrainTile
   shaping: ShapingParams
+  forest: ForestSettings
   exportSettings: ExportSettings
   preview: PresetPreviewSettings
 }
@@ -52,7 +58,9 @@ export interface PresetFileDocument {
   version: typeof PRESET_FILE_VERSION
   resolution: StandardResolution
   seed: string
+  tile: TerrainTile
   shaping: ShapingParams
+  forest: ForestSettings
   exportSettings: ExportSettings
   preview: PresetPreviewSettings
 }
@@ -89,7 +97,9 @@ export function createDefaultPresetFileState(): PresetFileState {
   return {
     resolution: DEFAULT_RESOLUTION,
     seedInput: DEFAULT_SEED_INPUT,
+    tile: { ...CENTRE_TILE },
     shaping: cloneShaping(DEFAULT_SHAPING),
+    forest: { ...DEFAULT_FOREST },
     exportSettings: { ...DEFAULT_EXPORT_SETTINGS },
     preview: { ...DEFAULT_PRESET_PREVIEW },
   }
@@ -102,7 +112,9 @@ export function createPresetDocument(state: PresetFileState): PresetFileDocument
     version: PRESET_FILE_VERSION,
     resolution: state.resolution,
     seed: state.seedInput,
+    tile: { ...state.tile },
     shaping: cloneShaping(state.shaping),
+    forest: { ...state.forest },
     exportSettings: { ...state.exportSettings },
     preview: { ...state.preview },
   }
@@ -262,6 +274,38 @@ function readSeed(source: JsonRecord, fallback: string, issues: string[]): strin
   }
   issues.push('seed')
   return fallback
+}
+
+/** Files from before there were neighbours mean the centre. */
+function readTile(source: JsonRecord, issues: string[]): TerrainTile {
+  const { tile } = source
+  if (tile === undefined) return { ...CENTRE_TILE }
+  if (isRecord(tile) && isTileIndex(tile.x) && isTileIndex(tile.y)) {
+    return { x: tile.x, y: tile.y }
+  }
+  issues.push('tile')
+  return { ...CENTRE_TILE }
+}
+
+/** Files from before there were forests mean the defaults. */
+function readForest(source: JsonRecord, issues: string[]): ForestSettings {
+  const { forest } = source
+  if (forest === undefined) return { ...DEFAULT_FOREST }
+  if (!isRecord(forest)) {
+    issues.push('forest')
+    return { ...DEFAULT_FOREST }
+  }
+  const read = (key: keyof typeof FOREST_RANGES) => {
+    const [min, max] = FOREST_RANGES[key]
+    return readNumber(forest, key, DEFAULT_FOREST[key], min, max, `forest.${key}`, issues)
+  }
+  return {
+    enabled: readBoolean(forest, 'enabled', DEFAULT_FOREST.enabled, 'forest.enabled', issues),
+    cover: read('cover'),
+    maxSlope: read('maxSlope'),
+    treeLine: read('treeLine'),
+    pisteClearance: read('pisteClearance'),
+  }
 }
 
 const BYTE_ORDERS = ['little', 'big'] as const
@@ -670,7 +714,9 @@ export function parsePresetJson(text: string): PresetImportResult {
   const state: PresetFileState = {
     resolution: parseResolution(raw.resolution, issues),
     seedInput: readSeed(raw, defaults.seedInput, issues),
+    tile: readTile(raw, issues),
     shaping: parseShaping(raw.shaping, issues),
+    forest: readForest(raw, issues),
     exportSettings: parseExportSettings(raw.exportSettings, issues),
     preview: parsePreviewSettings(raw.preview, issues),
   }

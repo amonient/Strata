@@ -5,8 +5,10 @@ import type {
   SkiManualHub,
   StandardResolution,
   TerrainParams,
+  TerrainTile,
 } from './types/terrain.ts'
 import { DEFAULT_LOWEST_SUMMIT } from './engine/mountainLayout.ts'
+import { CENTRE_TILE } from './engine/tiles.ts'
 import { DEFAULT_WORLD_HEIGHT } from './engine/worldScale.ts'
 
 /** Shaping controls exposed in the UI. Serialization and inversion stay fixed. */
@@ -386,10 +388,13 @@ export function buildTerrainParams(
   resolution: number,
   seed: Seed,
   exportSettings: ExportSettings = DEFAULT_EXPORT_SETTINGS,
+  tile: Readonly<TerrainTile> = CENTRE_TILE,
 ): TerrainParams {
   return {
     resolution,
     seed,
+    tileX: tile.x,
+    tileY: tile.y,
     worldHeight: shaping.worldHeight,
     mountainSize: shaping.mountainSize,
     lowestSummit: shaping.lowestSummit,

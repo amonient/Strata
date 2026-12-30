@@ -18,6 +18,8 @@ import { SliderField } from './SliderField.tsx'
 export interface SkiSlopesControlsProps {
   shaping: ShapingParams
   update: (patch: Partial<ShapingParams>) => void
+  /** Whether the centre terrain is selected; manual hubs belong to it. */
+  isCentre: boolean
   hubPlacementMode: SkiHubKind | null
   onHubPlacementModeChange: (mode: SkiHubKind | null) => void
   onUndoManualHub: () => void
@@ -182,6 +184,7 @@ function SkiCheckbox({
 export function SkiSlopesControls({
   shaping,
   update,
+  isCentre,
   hubPlacementMode,
   onHubPlacementModeChange,
   onUndoManualHub,
@@ -192,11 +195,14 @@ export function SkiSlopesControls({
   const manualTopCount = shaping.skiManualHubs.filter((hub) => hub.kind === 'top').length
   const manualBottomCount = shaping.skiManualHubs.length - manualTopCount
   const manualHubCount = shaping.skiManualHubs.length
-  const canEditHubs = enabled && shaping.skiHubMode !== 'auto'
+  const canEditHubs = enabled && isCentre && shaping.skiHubMode !== 'auto'
   let placementHint =
     'Use Place Top Hub or Place Bottom Hub, then click the 2D preview.'
   if (!enabled) {
     placementHint = 'Enable Ski Slopes to edit hub placement.'
+  } else if (!isCentre) {
+    placementHint =
+      'Manual hubs belong to the centre terrain. Neighbours always pick their own.'
   } else if (shaping.skiHubMode === 'auto') {
     placementHint = 'Switch Hub Mode to Hybrid or Manual to place custom hubs.'
   } else if (hubPlacementMode !== null) {

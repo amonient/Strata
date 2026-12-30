@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
-    "test": "node --import tsx --test src/engine/generateHeightmap.test.ts src/engine/generateSkiSlopes.test.ts src/engine/worldScale.test.ts src/engine/mountainLayout.test.ts src/engine/skiMeasure.test.ts src/engine/skiBlending.test.ts src/engine/skiChecks.test.ts src/engine/skiProfile.test.ts src/engine/skiRouting.test.ts src/engine/softenMountains.test.ts src/engine/exportRaw.test.ts src/engine/exportSkiData.test.ts src/engine/renderPreview.test.ts src/engine/renderPreview3d.test.ts src/engine/skiOverlay.test.ts src/presets.test.ts src/presetFile.test.ts src/skiSummary.test.ts",
+    "test": "node --import tsx --test src/engine/generateHeightmap.test.ts src/engine/generateSkiSlopes.test.ts src/engine/worldScale.test.ts src/engine/mountainLayout.test.ts src/engine/skiMeasure.test.ts src/engine/skiBlending.test.ts src/engine/skiChecks.test.ts src/engine/skiProfile.test.ts src/engine/skiRouting.test.ts src/engine/softenMountains.test.ts src/engine/tiles.test.ts src/engine/sampling.test.ts src/engine/exportRaw.test.ts src/engine/exportSkiData.test.ts src/engine/forests.test.ts src/engine/renderPreview.test.ts src/engine/renderPreview3d.test.ts src/engine/skiOverlay.test.ts src/presets.test.ts src/presetFile.test.ts src/skiSummary.test.ts",
     "ski:report": "node --import tsx scripts/skiReport.ts",
     "preview": "vite preview"
   },

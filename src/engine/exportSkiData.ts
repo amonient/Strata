@@ -4,15 +4,16 @@ import type {
   SkiDifficulty,
   SkiHubKind,
   SkiPoint,
-  SkiSlopesData,
+  TerrainTile,
 } from '../types/terrain.ts'
 import { createRawFileName, downloadBlob, heightToUint16, RAW_HEIGHT_MAX } from './exportRaw.ts'
 import type { RawFileNameOptions } from './exportRaw.ts'
+import type { ForestMap } from './forests.ts'
 import { sampleElevation } from './skiRules.ts'
 import { getMapSizeMeters } from './worldScale.ts'
 
 /**
- * Ski runs and lift hubs as JSON for Unity.
+ * Ski runs, lift hubs and forest areas as JSON for Unity.
  *
  * Positions are metres in Unity terrain space, relative to the terrain's
  * south-west corner (its Transform position): x east, y up, z north. Row 0 of a
@@ -53,6 +54,21 @@ export interface SkiDataRun {
   points: SkiDataRunPoint[]
 }
 
+/** Forest areas as a grid of square cells that covers the whole terrain. */
+export interface SkiDataForest {
+  /** Edge length of a cell in metres. */
+  cellSize: number
+  /** Cells from west to east and from south to north. */
+  columns: number
+  rows: number
+  /**
+   * Lengths of alternating stretches of open and forest cells, open first (0 if
+   * the first cell is forest). Cells count from the south-west corner eastwards,
+   * then row by row to the north.
+   */
+  runs: number[]
+}
+
 export interface SkiDataDocument {
   format: typeof SKI_DATA_FORMAT
   version: typeof SKI_DATA_VERSION
@@ -60,23 +76,53 @@ export interface SkiDataDocument {
   terrain: { width: number; length: number; height: number }
   hubs: SkiDataHub[]
   runs: SkiDataRun[]
+  /** Only when there is any forest. */
+  forest?: SkiDataForest
 }
 
 export interface DownloadSkiDataOptions {
   /** Elevation in metres of normalized height 1 that the runs were made for. */
   worldHeight: number
+  forest?: ForestMap | null
   /** Same prefix as the .raw export. Defaults to `"mountain"`. */
   name?: string
-  /** Same seed as the .raw export. */
+  /** Same seed and tile as the .raw export. */
   seed?: Seed
+  tile?: TerrainTile
 }
 
-/** Whether a heightmap carries any run or hub worth exporting. */
+/** Whether there is any run, hub or forest worth exporting. */
 export function hasSkiData(
   heightmap: Heightmap | null | undefined,
-): heightmap is Heightmap & { skiSlopes: SkiSlopesData } {
-  const ski = heightmap?.skiSlopes
-  return ski !== undefined && (ski.runs.length > 0 || ski.hubs.length > 0)
+  forest?: ForestMap | null,
+): heightmap is Heightmap {
+  if (!heightmap) return false
+  const ski = heightmap.skiSlopes
+  return hasForest(forest) || (ski !== undefined && (ski.runs.length > 0 || ski.hubs.length > 0))
+}
+
+function hasForest(forest: ForestMap | null | undefined): forest is ForestMap {
+  return forest !== null && forest !== undefined && forest.share > 0
+}
+
+/** Rows run north here but south in a heightmap, so they are read from the last one. */
+function packForest({ cells, columns, cellSize }: ForestMap): SkiDataForest {
+  const runs: number[] = []
+  let current = 0
+  let length = 0
+  for (let row = columns - 1; row >= 0; row--) {
+    for (let column = 0; column < columns; column++) {
+      const cell = cells[row * columns + column]
+      if (cell !== current) {
+        runs.push(length)
+        current = cell
+        length = 0
+      }
+      length++
+    }
+  }
+  runs.push(length)
+  return { cellSize, columns, rows: columns, runs }
 }
 
 /** Millimetres are finer than one 16-bit height step and keep the file small. */
@@ -84,10 +130,14 @@ function roundMeters(value: number): number {
   return Math.round(value * 1000) / 1000
 }
 
-/** Describe the ski runs and hubs of a finished heightmap in Unity terrain space. */
-export function createSkiDataDocument(heightmap: Heightmap, worldHeight: number): SkiDataDocument {
-  if (!hasSkiData(heightmap)) {
-    throw new Error('This terrain has no ski runs or lift hubs to export.')
+/** Describe the ski runs, hubs and forests of a finished heightmap in Unity terrain space. */
+export function createSkiDataDocument(
+  heightmap: Heightmap,
+  worldHeight: number,
+  forest?: ForestMap | null,
+): SkiDataDocument {
+  if (!hasSkiData(heightmap, forest)) {
+    throw new Error('This terrain has no ski runs, lift hubs or forests to export.')
   }
   if (!Number.isFinite(worldHeight) || worldHeight <= 0) {
     throw new RangeError('worldHeight must be a finite number > 0.')
@@ -135,12 +185,12 @@ export function createSkiDataDocument(heightmap: Heightmap, worldHeight: number)
     format: SKI_DATA_FORMAT,
     version: SKI_DATA_VERSION,
     terrain: { width: size, length: size, height: worldHeight },
-    hubs: skiSlopes.hubs.map((hub) => ({
+    hubs: (skiSlopes?.hubs ?? []).map((hub) => ({
       id: hub.id,
       kind: hub.kind,
       position: toPosition(hub),
     })),
-    runs: skiSlopes.runs.map((run) => ({
+    runs: (skiSlopes?.runs ?? []).map((run) => ({
       id: run.id,
       difficulty: run.difficulty,
       topHubId: run.topHubId,
@@ -152,6 +202,7 @@ export function createSkiDataDocument(heightmap: Heightmap, worldHeight: number)
         width: roundMeters(run.widths[i]),
       })),
     })),
+    ...(hasForest(forest) ? { forest: packForest(forest) } : {}),
   }
 }
 
@@ -162,12 +213,15 @@ export function createSkiDataFileName(options: RawFileNameOptions): string {
 
 /** Download the ski data as JSON in the browser. Returns the filename used. */
 export function downloadSkiData(heightmap: Heightmap, options: DownloadSkiDataOptions): string {
-  const json = JSON.stringify(createSkiDataDocument(heightmap, options.worldHeight))
+  const json = JSON.stringify(
+    createSkiDataDocument(heightmap, options.worldHeight, options.forest),
+  )
   const fileName = createSkiDataFileName({
     width: heightmap.width,
     height: heightmap.height,
     name: options.name,
     seed: options.seed,
+    tile: options.tile,
   })
   downloadBlob(new Blob([json], { type: 'application/json' }), fileName)
   return fileName

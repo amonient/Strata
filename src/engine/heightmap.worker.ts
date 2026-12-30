@@ -1,4 +1,5 @@
-import { generateHeightmap } from './generateHeightmap.ts'
+import { generateTerrain } from './generateHeightmap.ts'
+import { generateGridPreview } from './tilePreview.ts'
 import type {
   GenerateHeightmapRequest,
   GenerateHeightmapResponse,
@@ -12,16 +13,29 @@ interface WorkerScope {
 const workerScope = self as unknown as WorkerScope
 
 workerScope.onmessage = (event) => {
-  const { id, params } = event.data
+  const { id, params, kind, centre, samples, withoutRuns } = event.data
 
   try {
-    const heightmap = generateHeightmap(params, (done, total) => {
-      workerScope.postMessage({ id, progress: { done, total } })
-    })
-    const response: GenerateHeightmapResponse = { id, ok: true, heightmap }
+    const { heightmap, ...rest } =
+      kind === 'grid'
+        ? { heightmap: generateGridPreview(params) }
+        : generateTerrain(params, {
+            centre,
+            samples,
+            withoutRuns,
+            keepWithoutRuns: withoutRuns === undefined,
+            onSkiProgress: (done, total) => {
+              workerScope.postMessage({ id, progress: { done, total } })
+            },
+          })
+    const response: GenerateHeightmapResponse = { id, ok: true, heightmap, ...rest }
 
-    // Transfer the buffer instead of copying ~67 MB at 4097x4097.
-    workerScope.postMessage(response, [heightmap.data.buffer as ArrayBuffer])
+    // Transfer the buffers instead of copying ~67 MB each at 4097x4097.
+    const buffers = [heightmap.data.buffer as ArrayBuffer]
+    if (response.withoutRuns !== undefined) {
+      buffers.push(response.withoutRuns.buffer as ArrayBuffer)
+    }
+    workerScope.postMessage(response, buffers)
   } catch (error) {
     const response: GenerateHeightmapResponse = {
       id,

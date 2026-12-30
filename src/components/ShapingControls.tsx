@@ -7,6 +7,7 @@ import { SliderField } from './SliderField.tsx'
 export interface ShapingControlsProps {
   shaping: ShapingParams
   onChange: (next: ShapingParams) => void
+  isCentre: boolean
   hubPlacementMode: SkiHubKind | null
   onHubPlacementModeChange: (mode: SkiHubKind | null) => void
   onUndoManualHub: () => void
@@ -20,6 +21,7 @@ function formatTalus(value: number): string {
 export function ShapingControls({
   shaping,
   onChange,
+  isCentre,
   hubPlacementMode,
   onHubPlacementModeChange,
   onUndoManualHub,
@@ -346,6 +348,7 @@ export function ShapingControls({
         <SkiSlopesControls
           shaping={shaping}
           update={update}
+          isCentre={isCentre}
           hubPlacementMode={hubPlacementMode}
           onHubPlacementModeChange={onHubPlacementModeChange}
           onUndoManualHub={onUndoManualHub}

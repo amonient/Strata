@@ -1,9 +1,19 @@
 import type { Heightmap, TerrainParams } from '../types/terrain.ts'
+import type { CentreRecord } from './generateHeightmap.ts'
+import type { SampledArea } from './sampling.ts'
 
 /** Main thread -> worker request. */
 export interface GenerateHeightmapRequest {
   id: number
   params: TerrainParams
+  /** `grid` makes the small preview of all neighbours instead of one terrain. */
+  kind: 'terrain' | 'grid'
+  /** Record of the centre map from an earlier response with the same settings. */
+  centre?: CentreRecord
+  /** Raw heights that helpers have made already. */
+  samples?: SampledArea[]
+  /** The same terrain without ski runs, when only those have changed. */
+  withoutRuns?: { data: Float32Array; centre: CentreRecord }
 }
 
 /** Worker -> main thread response on success. */
@@ -11,6 +21,9 @@ export interface GenerateHeightmapSuccess {
   id: number
   ok: true
   heightmap: Heightmap
+  centre?: CentreRecord
+  /** The terrain before ski runs were added, unless the request held it. */
+  withoutRuns?: Float32Array
 }
 
 /** Worker -> main thread response on failure. */

@@ -1,41 +1,36 @@
-import type { Heightmap, SkiSlopesData, TerrainParams } from '../types/terrain.ts'
+import type { Heightmap, SkiSlopesData, TerrainParams, TerrainTile } from '../types/terrain.ts'
 import { applySkiSlopes, countRequestedRuns } from './generateSkiSlopes.ts'
 import { softenMountains } from './softenMountains.ts'
 import { MAX_TOTAL_RUNS, SKI_RANGES } from './skiRules.ts'
 import {
-  createMountainLayout,
   MAX_LOWEST_SUMMIT,
   MAX_MOUNTAIN_SIZE,
   MIN_LOWEST_SUMMIT,
   MIN_MOUNTAIN_SIZE,
 } from './mountainLayout.ts'
+import { gradientNoise2D } from './noise.ts'
+import { createTerrainField, LATTICE_PERIOD } from './terrainField.ts'
+import type { TerrainField } from './terrainField.ts'
 import {
-  cellularNoise2D,
-  createPermutation,
-  gradientNoise2D,
-  mulberry32,
-  seedToUint32,
-} from './noise.ts'
+  cropWindow,
+  findSamples,
+  marginOfNeighbour,
+  needsSharedEdges,
+  sampleWindow,
+  windowOfNeighbour,
+  windowOfTile,
+} from './sampling.ts'
+import type { SampledArea, SampleWindow } from './sampling.ts'
+import {
+  fadeFromEdge,
+  moveEdges,
+  readEdges,
+} from './tileEdges.ts'
+import type { MapEdges } from './tileEdges.ts'
+import { easeHeight, isCentreTile, isTileIndex, TILE_REACH, TILES_PER_SIDE } from './tiles.ts'
 import { getMapSizeMeters, MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './worldScale.ts'
 
-/** Two-octave warp noise: amplitude of octave 1 relative to octave 0. */
-const WARP_SECOND_AMPLITUDE = 0.5
-const WARP_AMPLITUDE_SUM = 1 + WARP_SECOND_AMPLITUDE
-/** Gain applied to the running ridge weight (classic ridged multifractal). */
-const RIDGE_WEIGHT_GAIN = 2
-/** Exponent per unit of `ridgeSharpness`: exponent = 1 + sharpness * 4. */
-const RIDGE_SHARPNESS_RANGE = 4
-/** Per-octave rotation that keeps ridges from aligning with the noise lattice. */
-const OCTAVE_ROTATION = 0.6435011087932844
-const TAU = Math.PI * 2
-const LATTICE_PERIOD = 256
 const EPSILON = 1e-12
-/**
- * Linear-interpolated lookup table for `signal ^ exponent`. At 4096 segments
- * the absolute error is below 1e-6 for ridgeSharpness in [0, 1], while
- * avoiding tens of millions of Math.pow calls at 4097x4097.
- */
-const POWER_TABLE_SIZE = 4096
 /** Low-frequency noise frequency for Island Mode's radial shoreline warp. */
 const ISLAND_NOISE_FREQUENCY = 1.6
 /** Segments in the Island Mode falloff-curve lookup table. */
@@ -51,15 +46,6 @@ const COAST_SMOOTH_FREQUENCIES = [3.2, 6.7, 14.1, 29] as const
 const COAST_RIDGE_FREQUENCIES = [2.6, 5.4, 11.3] as const
 /** Number of seeded noise fields consumed by the coastline (2 values each). */
 const COAST_NOISE_FIELDS = COAST_SMOOTH_FREQUENCIES.length + COAST_RIDGE_FREQUENCIES.length
-/** Cell-border rift half-width, in cellular cell units, for break-off rifts. */
-const CELL_RIFT_WIDTH = 0.2
-/** Fault-noise zero-crossing rift half-width, in noise units. */
-const FAULT_RIFT_WIDTH = 0.2
-/** Fault-noise frequency multiplier relative to `breakOffScale`. */
-const FAULT_FREQUENCY_MULTIPLIER = 1.05
-/** Low-frequency warp that bends cellular fault lines so they look natural. */
-const CELL_WARP_FREQUENCY = 3.2
-const CELL_WARP_AMOUNT = 0.85
 /** 8-neighbour thermal erosion offsets and inverse-distance weights. */
 const TALUS_NEIGHBOR_COUNT = 8
 const TALUS_NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1] as const
@@ -79,24 +65,8 @@ const TALUS_NEIGHBOR_WEIGHT = [
  * inward from each edge (`0.15` = outer 15% of the grid on every side).
  */
 const EDGE_FLATTEN_BAND = 0.15
-/** Share of each metric mountain's height that is modulated by the ridge noise. */
-const MOUNTAIN_RIDGE_SHARE = 0.3
-
-interface ResolvedWarp {
-  enabled: boolean
-  scale: number
-  lacunarity: number
-  displacement: number
-  offsetX0: number
-  offsetY0: number
-  offsetX1: number
-  offsetY1: number
-  offsetX2: number
-  offsetY2: number
-  offsetX3: number
-  offsetY3: number
-}
-
+/** Samples per tile edge used to find the height range of the whole grid. */
+const RANGE_SAMPLES = 65
 function assertFinite(name: string, value: number): void {
   if (!Number.isFinite(value)) {
     throw new RangeError(`${name} must be a finite number.`)
@@ -115,6 +85,12 @@ function validateParams(params: TerrainParams): void {
 
   if (!Number.isInteger(resolution) || resolution < 2) {
     throw new RangeError('resolution must be an integer >= 2.')
+  }
+
+  for (const name of ['tileX', 'tileY'] as const) {
+    if (params[name] !== undefined && !isTileIndex(params[name])) {
+      throw new RangeError(`${name} must be an integer between ${-TILE_REACH} and ${TILE_REACH}.`)
+    }
   }
 
   assertRange('worldHeight', params.worldHeight, MIN_WORLD_HEIGHT, MAX_WORLD_HEIGHT)
@@ -237,17 +213,6 @@ function validateParams(params: TerrainParams): void {
   }
 }
 
-/** Smoothstep over [0, 1], clamping outside. */
-function smoothstep01(value: number): number {
-  if (value <= 0) {
-    return 0
-  }
-  if (value >= 1) {
-    return 1
-  }
-  return value * value * (3 - 2 * value)
-}
-
 /** Signed power that preserves sign and keeps values in [-1, 1]. */
 function signedPow(value: number, exponent: number): number {
   if (value === 0 || exponent === 1) {
@@ -271,43 +236,45 @@ function signedPow(value: number, exponent: number): number {
  */
 function applyThermalErosion(
   data: Float32Array,
-  resolution: number,
+  width: number,
+  height: number,
   iterations: number,
   talus: number,
   strength: number,
 ): void {
-  if (iterations <= 0 || strength <= 0 || resolution < 3) {
+  if (iterations <= 0 || strength <= 0 || width < 3 || height < 3) {
     return
   }
 
   const neighborOffsets = new Int32Array(TALUS_NEIGHBOR_COUNT)
   const neighborWeights = new Float64Array(TALUS_NEIGHBOR_COUNT)
   for (let n = 0; n < TALUS_NEIGHBOR_COUNT; n++) {
-    neighborOffsets[n] = TALUS_NEIGHBOR_DY[n] * resolution + TALUS_NEIGHBOR_DX[n]
+    neighborOffsets[n] = TALUS_NEIGHBOR_DY[n] * width + TALUS_NEIGHBOR_DX[n]
     neighborWeights[n] = TALUS_NEIGHBOR_WEIGHT[n]
   }
 
   const shares = new Float64Array(TALUS_NEIGHBOR_COUNT)
   const moveScale = strength * 0.5
-  const lastCell = resolution - 1
 
   for (let iteration = 0; iteration < iterations; iteration++) {
     const reverse = (iteration & 1) === 1
-    const first = reverse ? lastCell - 1 : 1
-    const limit = reverse ? 0 : lastCell
     const step = reverse ? -1 : 1
+    const firstRow = reverse ? height - 2 : 1
+    const rowLimit = reverse ? 0 : height - 1
+    const firstColumn = reverse ? width - 2 : 1
+    const columnLimit = reverse ? 0 : width - 1
     let moved = false
 
-    for (let row = first; row !== limit; row += step) {
-      const rowOffset = row * resolution
-      for (let column = first; column !== limit; column += step) {
+    for (let row = firstRow; row !== rowLimit; row += step) {
+      const rowOffset = row * width
+      for (let column = firstColumn; column !== columnLimit; column += step) {
         const index = rowOffset + column
-        const height = data[index]
+        const ground = data[index]
         let maxExcess = 0
         let totalShare = 0
 
         for (let n = 0; n < TALUS_NEIGHBOR_COUNT; n++) {
-          const excess = height - data[index + neighborOffsets[n]] - talus
+          const excess = ground - data[index + neighborOffsets[n]] - talus
           if (excess > 0) {
             const share = excess * neighborWeights[n]
             shares[n] = share
@@ -326,7 +293,7 @@ function applyThermalErosion(
 
         const move = maxExcess * moveScale
         const shareScale = move / totalShare
-        data[index] = height - move
+        data[index] = ground - move
 
         for (let n = 0; n < TALUS_NEIGHBOR_COUNT; n++) {
           const share = shares[n]
@@ -402,326 +369,78 @@ function applyEdgeFlatten(
   }
 }
 
-function createWarp(random: () => number, params: TerrainParams): ResolvedWarp {
-  const enabled = params.warpStrength > 0
-
-  return {
-    enabled,
-    scale: params.warpScale,
-    lacunarity: params.lacunarity,
-    displacement: enabled ? params.warpStrength / WARP_AMPLITUDE_SUM : 0,
-    offsetX0: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetY0: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetX1: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetY1: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetX2: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetY2: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetX3: enabled ? random() * LATTICE_PERIOD : 0,
-    offsetY3: enabled ? random() * LATTICE_PERIOD : 0,
-  }
+/** Raw heights that become 0 and 1. */
+interface HeightRange {
+  lowest: number
+  highest: number
 }
 
-/**
- * Generate a deterministic normalized mountain heightmap.
- *
- * Pipeline:
- * 1. Evaluate ridged multifractal gradient noise per sample, optionally after
- *    a two-octave 2D domain warp. When `breakOffStrength > 0`, fracture the
- *    raw field with warped cellular fault blocks, rifts along cell borders,
- *    and ridged fault noise.
- * 2. Normalize the raw field to [0, 1] using its actual min/max, steepen
- *    mid-slopes with `cliffSteepness`, blend in terracing (when enabled), lift
- *    by `valleyFloor`, then optionally invert (`height = 1 - height`).
- * 3. When `erosionIterations > 0` and `erosionStrength > 0`, relax steep
- *    slopes with thermal/talus erosion over the interior cells: material
- *    above `erosionTalus` slides from higher cells toward lower neighbours.
- * 4. When `islandMode` is enabled, perturb radial distance with multi-octave
- *    smooth and folded ridged coastline noise, shape the falloff across
- *    `coastalShelfWidth`, and blend onto flat border land:
- *    `islandBorderHeight + height * mask`. Boundary rows and columns always
- *    equal `islandBorderHeight`.
- * 5. When `skiSlopesEnabled` is true, resolve lift hubs and winding ski runs,
- *    carve/graded corridors into the terrain, and attach the run polylines and
- *    hubs as `skiSlopes` on the returned heightmap. Ski carving skips the
- *    outer border ring, and island-mode flat border land is left untouched.
- * 6. When `edgeFlatten > 0`, smoothly blend the outer border band toward
- *    `islandBorderHeight` (island mode) or `valleyFloor` (otherwise), pinning
- *    the outermost row/column to that target at `edgeFlatten = 1`.
- *
- * The returned buffer is row-major with row 0 at the top. `byteOrder` and
- * `flipY` are serialization-only options and are intentionally ignored here.
- */
-export function generateHeightmap(
+/** What neighbours need to know about the centre map to fit next to it. */
+export interface CentreRecord extends HeightRange {
+  /** Its edges after erosion and softening. Only when either is on. */
+  edges?: MapEdges
+  /** How far softening moved it as a whole, in metres; see `softenMountains`. */
+  shift?: number
+}
+
+export interface GenerateTerrainOptions {
+  onSkiProgress?: (done: number, total: number) => void
+  /** Record of the centre map from the same settings; saves making it again. */
+  centre?: CentreRecord
+  /** Edge length of the map in metres, if it does not follow from the resolution. */
+  mapSize?: number
+  /** Raw heights of `listSampleAreas`, made beforehand; missing ones are made here. */
+  samples?: readonly SampledArea[]
+  /**
+   * The finished terrain without ski runs, from settings with the same
+   * `terrainKey`. Only runs are added to it then, in place.
+   */
+  withoutRuns?: { data: Float32Array; centre: CentreRecord }
+  /** Return a copy of the terrain from before runs were added. */
+  keepWithoutRuns?: boolean
+}
+
+export interface GeneratedTerrain {
+  heightmap: Heightmap
+  centre: CentreRecord
+  /** Only with `keepWithoutRuns`, and only when ski runs were asked for. */
+  withoutRuns?: Float32Array
+}
+
+function measureRange(data: Float32Array): HeightRange {
+  let lowest = Infinity
+  let highest = -Infinity
+  for (let i = 0; i < data.length; i++) {
+    const height = data[i]
+    if (height < lowest) lowest = height
+    if (height > highest) highest = height
+  }
+  return { lowest, highest }
+}
+
+/** Approximate range of the whole grid of tiles; the same for every tile. */
+function measureGridRange(field: TerrainField): HeightRange {
+  const count = (RANGE_SAMPLES - 1) * TILES_PER_SIDE + 1
+  const heights = new Float32Array(count * count)
+  const step = field.span / (RANGE_SAMPLES - 1)
+  const start = -TILE_REACH * field.span
+  for (let i = 0; i < heights.length; i++) {
+    heights[i] = field.sample(start + (i % count) * step, start + Math.floor(i / count) * step)
+  }
+  return measureRange(heights)
+}
+
+/** Turn raw heights into normalized ones, in place, sample by sample. */
+function shapeHeights(
+  data: Float32Array,
   params: TerrainParams,
-  onSkiProgress?: (done: number, total: number) => void,
-): Heightmap {
-  validateParams(params)
-
-  const resolution = params.resolution
-  const data = new Float32Array(resolution * resolution)
-
-  // --- Seeded setup (allocations and PRNG calls happen only here) ---------
-  const seed32 = seedToUint32(params.seed)
-  const permutation = createPermutation(seed32)
-  const random = mulberry32((seed32 ^ 0x9e3779b9) >>> 0)
-
-  // A gain of zero discards every octave after the first, so skip them.
-  const octaves = params.gain === 0 ? 1 : params.octaves
-
-  const matrixXX = new Float64Array(octaves)
-  const matrixXY = new Float64Array(octaves)
-  const matrixYX = new Float64Array(octaves)
-  const matrixYY = new Float64Array(octaves)
-  const offsetX = new Float64Array(octaves)
-  const offsetY = new Float64Array(octaves)
-  const amplitudes = new Float64Array(octaves)
-
-  let amplitude = 1
-  let amplitudeSum = 0
-  let frequency = params.scale
-  const baseRotation = random() * TAU
-
-  for (let octave = 0; octave < octaves; octave++) {
-    // Fold frequency and rotation into one 2x2 matrix per octave:
-    // [rx] = [matrixXX matrixXY] [px] + [offsetX]
-    // [ry]   [matrixYX matrixYY] [py]   [offsetY]
-    const angle = baseRotation + octave * OCTAVE_ROTATION
-    const cosine = Math.cos(angle)
-    const sine = Math.sin(angle)
-
-    matrixXX[octave] = frequency * cosine
-    matrixXY[octave] = -frequency * sine
-    matrixYX[octave] = frequency * sine
-    matrixYY[octave] = frequency * cosine
-    offsetX[octave] = random() * LATTICE_PERIOD
-    offsetY[octave] = random() * LATTICE_PERIOD
-    amplitudes[octave] = amplitude
-
-    amplitudeSum += amplitude
-    frequency *= params.lacunarity
-    amplitude *= params.gain
-  }
-
-  const warp = createWarp(random, params)
-
-  // Break-off offsets are drawn before Island Mode so the fracture pattern
-  // stays identical whether or not the island mask is enabled.
-  const breakOffOffsetX = random() * LATTICE_PERIOD
-  const breakOffOffsetY = random() * LATTICE_PERIOD
-  const faultOffsetX = random() * LATTICE_PERIOD
-  const faultOffsetY = random() * LATTICE_PERIOD
-  const cellWarpOffsetX0 = random() * LATTICE_PERIOD
-  const cellWarpOffsetY0 = random() * LATTICE_PERIOD
-  const cellWarpOffsetX1 = random() * LATTICE_PERIOD
-  const cellWarpOffsetY1 = random() * LATTICE_PERIOD
-  const breakOffStrength = params.breakOffStrength
-  const cellularOut = breakOffStrength > 0 ? new Float64Array(3) : null
-
-  // Island Mode setup happens after the existing draws. The radial falloff
-  // curve is sampled through a small linear-interpolated table instead of
-  // Math.pow per pixel.
-  const islandBorderHeight = params.islandBorderHeight
-  const islandRadius = params.islandRadius
-  const islandNoiseWarp = params.islandNoiseWarp
-  const coastDetail = params.coastDetail
-  const coastJaggedness = params.coastJaggedness
-  const coastalShelfWidth = params.coastalShelfWidth
-  let islandOffsetX = 0
-  let islandOffsetY = 0
-  let coastOffsets: Float64Array | null = null
-  let islandFalloffTable: Float64Array | null = null
-
-  if (params.islandMode) {
-    islandOffsetX = random() * LATTICE_PERIOD
-    islandOffsetY = random() * LATTICE_PERIOD
-    coastOffsets = new Float64Array(COAST_NOISE_FIELDS * 2)
-    for (let i = 0; i < coastOffsets.length; i++) {
-      coastOffsets[i] = random() * LATTICE_PERIOD
-    }
-    islandFalloffTable = new Float64Array(ISLAND_FALLOFF_TABLE_SIZE + 2)
-    for (let i = 0; i <= ISLAND_FALLOFF_TABLE_SIZE; i++) {
-      islandFalloffTable[i] = Math.pow(i / ISLAND_FALLOFF_TABLE_SIZE, params.islandFalloff)
-    }
-    islandFalloffTable[ISLAND_FALLOFF_TABLE_SIZE + 1] = 1
-  }
-
-  const inverseAmplitudeSum = 1 / amplitudeSum
-  const sharpnessExponent = 1 + params.ridgeSharpness * RIDGE_SHARPNESS_RANGE
-  const sharpen = sharpnessExponent !== 1
-
-  let powerTable: Float64Array | null = null
-  if (sharpen) {
-    powerTable = new Float64Array(POWER_TABLE_SIZE + 2)
-    for (let i = 0; i <= POWER_TABLE_SIZE; i++) {
-      powerTable[i] = Math.pow(i / POWER_TABLE_SIZE, sharpnessExponent)
-    }
-    powerTable[POWER_TABLE_SIZE + 1] = 1
-  }
-
-  // --- Pass 1: raw ridged multifractal field + observed range --------------
-  const inverseEdge = 1 / (resolution - 1)
-  // Metric mountains: noise coordinates count mountains instead of maps. A map
-  // smaller than one mountain holds a smaller one, lowered in Pass 2 to keep
-  // its slopes. Everything here is 1 when `mountainSize` is 0.
-  const mountainsPerMap =
-    params.mountainSize > 0 ? getMapSizeMeters(resolution) / params.mountainSize : 1
-  const noiseSpan = Math.max(1, mountainsPerMap)
-  const reliefScale = Math.min(1, mountainsPerMap)
-
-  /** Write the position the domain warp moves (u, v) to into `out`. */
-  const warpPoint = (u: number, v: number, out: Float64Array): void => {
-    out[0] = u
-    out[1] = v
-    if (!warp.enabled) return
-    const warpU = u * warp.scale
-    const warpV = v * warp.scale
-    const warpU2 = warpU * warp.lacunarity
-    const warpV2 = warpV * warp.lacunarity
-
-    // Two-octave fBm, one seeded field for each displacement axis.
-    const displacementX =
-      gradientNoise2D(warpU + warp.offsetX0, warpV + warp.offsetY0, permutation) +
-      WARP_SECOND_AMPLITUDE *
-        gradientNoise2D(warpU2 + warp.offsetX1, warpV2 + warp.offsetY1, permutation)
-    const displacementY =
-      gradientNoise2D(warpU + warp.offsetX2, warpV + warp.offsetY2, permutation) +
-      WARP_SECOND_AMPLITUDE *
-        gradientNoise2D(warpU2 + warp.offsetX3, warpV2 + warp.offsetY3, permutation)
-    out[0] += displacementX * warp.displacement
-    out[1] += displacementY * warp.displacement
-  }
-
-  /** Ridged multifractal noise in [0, 1] at a warped position. */
-  const ridgesAt = (sampleX: number, sampleY: number): number => {
-    let ridgeSum = 0
-    let weight = 1
-
-    for (let octave = 0; octave < octaves; octave++) {
-      const noise = gradientNoise2D(
-        sampleX * matrixXX[octave] + sampleY * matrixXY[octave] + offsetX[octave],
-        sampleX * matrixYX[octave] + sampleY * matrixYY[octave] + offsetY[octave],
-        permutation,
-      )
-
-      let signal = 1 - Math.abs(noise)
-      if (signal < 0) {
-        signal = 0
-      }
-      if (powerTable !== null) {
-        // Table lookup + linear interpolation approximates signal^exponent.
-        const position = signal * POWER_TABLE_SIZE
-        const lower = position | 0
-        const low = powerTable[lower]
-        signal = low + (powerTable[lower + 1] - low) * (position - lower)
-      }
-
-      signal *= weight
-      weight = signal * RIDGE_WEIGHT_GAIN
-      if (weight > 1) {
-        weight = 1
-      }
-
-      ridgeSum += signal * amplitudes[octave]
-    }
-    return ridgeSum * inverseAmplitudeSum
-  }
-  const mountainRelief = (ridges: number) => 1 - MOUNTAIN_RIDGE_SHARE + MOUNTAIN_RIDGE_SHARE * ridges
-
-  const mountainLayout =
-    params.mountainSize > 0
-      ? createMountainLayout(seed32, params.lowestSummit, {
-          size: noiseSpan,
-          warp: warpPoint,
-          relief: (x, y) => mountainRelief(ridgesAt(x, y)),
-        })
-      : null
-  const warped = new Float64Array(2)
-  let rawMin = Infinity
-  let rawMax = -Infinity
-  let index = 0
-
-  for (let row = 0; row < resolution; row++) {
-    const v = row * inverseEdge * noiseSpan
-
-    for (let column = 0; column < resolution; column++, index++) {
-      const u = column * inverseEdge * noiseSpan
-      warpPoint(u, v, warped)
-      const sampleX = warped[0]
-      const sampleY = warped[1]
-      let value = ridgesAt(sampleX, sampleY)
-
-      if (mountainLayout !== null) {
-        // Sampling the layout through the domain warp bends ridges and valleys.
-        value = mountainLayout(sampleX, sampleY) * mountainRelief(value)
-      }
-
-      if (cellularOut !== null) {
-        // Low-frequency warp bends the Voronoi edges into organic fault lines.
-        const warpX = gradientNoise2D(
-          u * CELL_WARP_FREQUENCY + cellWarpOffsetX0,
-          v * CELL_WARP_FREQUENCY + cellWarpOffsetY0,
-          permutation,
-        )
-        const warpY = gradientNoise2D(
-          u * CELL_WARP_FREQUENCY + cellWarpOffsetX1,
-          v * CELL_WARP_FREQUENCY + cellWarpOffsetY1,
-          permutation,
-        )
-
-        // Cellular fault blocks: offset each block's height and carve rifts
-        // along the warped Voronoi cell borders.
-        cellularNoise2D(
-          u * params.breakOffScale + breakOffOffsetX + warpX * CELL_WARP_AMOUNT,
-          v * params.breakOffScale + breakOffOffsetY + warpY * CELL_WARP_AMOUNT,
-          permutation,
-          cellularOut,
-        )
-        const edge = cellularOut[1]
-        const block = cellularOut[2]
-        const cellRift = smoothstep01(edge / CELL_RIFT_WIDTH)
-
-        // A ridged fault noise adds sharp secondary rifts inside blocks.
-        const faultScale = params.breakOffScale * FAULT_FREQUENCY_MULTIPLIER
-        const fault = Math.abs(
-          gradientNoise2D(
-            u * faultScale + faultOffsetX,
-            v * faultScale + faultOffsetY,
-            permutation,
-          ),
-        )
-        const faultRift = smoothstep01(fault / FAULT_RIFT_WIDTH)
-
-        // Fault offsets hit high ridges harder than low valleys, so lowlands
-        // stay coherent while peaks break into separate massifs.
-        let elevationWeight = value * 1.6
-        if (elevationWeight > 1) {
-          elevationWeight = 1
-        }
-        const blockFactor =
-          1 +
-          (block - 0.5) * 1.25 * breakOffStrength * (0.2 + 0.8 * elevationWeight)
-        const riftFactor =
-          (1 - breakOffStrength * 0.8 * (1 - cellRift)) *
-          (1 - breakOffStrength * 0.45 * (1 - faultRift))
-        value *= blockFactor * riftFactor
-        if (value < 0) {
-          value = 0
-        }
-      }
-
-      const stored = Math.fround(value)
-      data[index] = stored
-      if (stored < rawMin) {
-        rawMin = stored
-      }
-      if (stored > rawMax) {
-        rawMax = stored
-      }
-    }
-  }
-
-  // --- Pass 2: normalize, terrace, apply valley floor, invert --------------
-  const rawSpan = rawMax - rawMin
+  reliefScale: number,
+  range: HeightRange & { grid?: HeightRange },
+  area: SampleWindow,
+): void {
+  const { resolution } = params
+  const rawMin = range.lowest
+  const rawSpan = range.highest - rawMin
   const hasRange = rawSpan > EPSILON
   const inverseSpan = hasRange ? 1 / rawSpan : 0
 
@@ -735,8 +454,20 @@ export function generateHeightmap(
   const invert = params.invert
   const cliffSteepness = params.cliffSteepness
 
+  const inverseEdge = 1 / (resolution - 1)
+  const lowest = hasRange && range.grid ? Math.min(0, (range.grid.lowest - rawMin) * inverseSpan) : 0
+  const highest = hasRange && range.grid ? Math.max(1, (range.grid.highest - rawMin) * inverseSpan) : 1
+  // Without a range for the whole grid this is the centre, which stays as it is.
+  const ease = hasRange && range.grid !== undefined
+
   for (let i = 0; i < data.length; i++) {
     let height = hasRange ? (data[i] - rawMin) * inverseSpan : 0.5
+
+    if (ease) {
+      const x = (area.column + (i % area.width)) * inverseEdge
+      const y = (area.row + ((i / area.width) | 0)) * inverseEdge
+      height = easeHeight(height, x, y, lowest, highest)
+    }
 
     if (height < 0) {
       height = 0
@@ -778,213 +509,456 @@ export function generateHeightmap(
 
     data[i] = height
   }
+}
 
-  // --- Pass 3: thermal / talus erosion -------------------------------------
-  applyThermalErosion(
-    data,
-    resolution,
-    params.erosionIterations,
-    params.erosionTalus,
-    params.erosionStrength,
-  )
+/** Island Mode: shape a coastline and lower everything outside it to flat land. */
+function applyIsland(
+  data: Float32Array,
+  params: TerrainParams,
+  { permutation, random }: TerrainField,
+  tile: TerrainTile,
+): void {
+  const { resolution } = params
+  const inverseEdge = 1 / (resolution - 1)
+  const islandBorderHeight = params.islandBorderHeight
+  const islandRadius = params.islandRadius
+  const islandNoiseWarp = params.islandNoiseWarp
+  const coastDetail = params.coastDetail
+  const coastJaggedness = params.coastJaggedness
+  const coastalShelfWidth = params.coastalShelfWidth
+  const islandOffsetX = random() * LATTICE_PERIOD
+  const islandOffsetY = random() * LATTICE_PERIOD
+  const coast = new Float64Array(COAST_NOISE_FIELDS * 2)
+  for (let i = 0; i < coast.length; i++) {
+    coast[i] = random() * LATTICE_PERIOD
+  }
+  // The falloff curve is read from a small interpolated table instead of
+  // calling Math.pow per pixel.
+  const falloffTable = new Float64Array(ISLAND_FALLOFF_TABLE_SIZE + 2)
+  for (let i = 0; i <= ISLAND_FALLOFF_TABLE_SIZE; i++) {
+    falloffTable[i] = Math.pow(i / ISLAND_FALLOFF_TABLE_SIZE, params.islandFalloff)
+  }
+  falloffTable[ISLAND_FALLOFF_TABLE_SIZE + 1] = 1
 
-  // --- Pass 4: Island Mode coastline + shelf mask --------------------------
-  if (islandFalloffTable !== null && coastOffsets !== null) {
-    const falloffTable = islandFalloffTable
-    const falloffScale = ISLAND_FALLOFF_TABLE_SIZE
-    const inverseEdgeFade = 1 / ISLAND_EDGE_FADE
-    const coast = coastOffsets
-    const detailExponent = 1 + coastJaggedness * 1.5
-    const detailAmplitude = coastDetail * (0.36 + 0.3 * coastJaggedness)
-    const ridgeMix = 0.7 * coastJaggedness
-    const smoothMix = 1 - ridgeMix
-    // Maximum possible radial displacement; lets interior/border pixels skip
-    // all coastline noise while the coastline band samples the detail stack.
-    const maxWarp = detailAmplitude + islandNoiseWarp * 1.001
-    const shelfWidth = coastalShelfWidth
-    const fullInlandDistance = islandRadius - shelfWidth
-    let index = 0
+  const falloffScale = ISLAND_FALLOFF_TABLE_SIZE
+  const inverseEdgeFade = 1 / ISLAND_EDGE_FADE
+  const detailExponent = 1 + coastJaggedness * 1.5
+  const detailAmplitude = coastDetail * (0.36 + 0.3 * coastJaggedness)
+  const ridgeMix = 0.7 * coastJaggedness
+  const smoothMix = 1 - ridgeMix
+  // Maximum possible radial displacement; lets interior/border pixels skip
+  // all coastline noise while the coastline band samples the detail stack.
+  const maxWarp = detailAmplitude + islandNoiseWarp * 1.001
+  const shelfWidth = coastalShelfWidth
+  const fullInlandDistance = islandRadius - shelfWidth
+  let index = 0
 
-    for (let row = 0; row < resolution; row++) {
-      const v = row * inverseEdge
-      const dy = v - 0.5
-      const dy2 = dy * dy
-      const edgeY = v < 1 - v ? v : 1 - v
+  for (let row = 0; row < resolution; row++) {
+    const v = row * inverseEdge
+    // Coastline noise runs on across the grid, so every tile has its own island.
+    const noiseV = (row + tile.y * (resolution - 1)) * inverseEdge
+    const dy = v - 0.5
+    const dy2 = dy * dy
+    const edgeY = v < 1 - v ? v : 1 - v
 
-      for (let column = 0; column < resolution; column++, index++) {
-        const u = column * inverseEdge
-        const dx = u - 0.5
-        // d = 0 at the center, 1 at the edge midpoints (corners reach sqrt(2)).
-        const baseDistance = Math.sqrt(dx * dx + dy2) * 2
+    for (let column = 0; column < resolution; column++, index++) {
+      const u = column * inverseEdge
+      const noiseU = (column + tile.x * (resolution - 1)) * inverseEdge
+      const dx = u - 0.5
+      // d = 0 at the center, 1 at the edge midpoints (corners reach sqrt(2)).
+      const baseDistance = Math.sqrt(dx * dx + dy2) * 2
 
-        // Fast paths: far outside the coastline is flat border land; far
-        // inside is full mountain height with no mask lookup.
-        if (baseDistance - maxWarp >= islandRadius) {
-          data[index] = islandBorderHeight
-          continue
-        }
-        if (baseDistance + maxWarp < fullInlandDistance) {
-          let fullHeight = islandBorderHeight + data[index]
-          if (fullHeight < 0) {
-            fullHeight = 0
-          } else if (fullHeight > 1) {
-            fullHeight = 1
-          }
-          data[index] = fullHeight
-          continue
-        }
-
-        let distance = baseDistance
-
-        if (maxWarp > 0) {
-          const edgeX = u < 1 - u ? u : 1 - u
-          const edgeDistance = edgeX < edgeY ? edgeX : edgeY
-          let fade = edgeDistance * inverseEdgeFade
-          if (fade > 1) {
-            fade = 1
-          }
-
-          if (fade > 0) {
-            if (islandNoiseWarp > 0) {
-              const low = gradientNoise2D(
-                u * ISLAND_NOISE_FREQUENCY + islandOffsetX,
-                v * ISLAND_NOISE_FREQUENCY + islandOffsetY,
-                permutation,
-              )
-              distance += low * islandNoiseWarp * fade
-            }
-
-            if (coastDetail > 0) {
-              // Multi-octave smooth detail for coves and peninsulas. A slow
-              // amplitude falloff keeps mid/high frequencies visible.
-              let smooth = 0
-              let smoothWeight = 1
-              let smoothNorm = 0
-              for (let octave = 0; octave < COAST_SMOOTH_FREQUENCIES.length; octave++) {
-                const frequency = COAST_SMOOTH_FREQUENCIES[octave]
-                smooth +=
-                  smoothWeight *
-                  gradientNoise2D(
-                    u * frequency + coast[octave * 2],
-                    v * frequency + coast[octave * 2 + 1],
-                    permutation,
-                  )
-                smoothNorm += smoothWeight
-                smoothWeight *= 0.64
-              }
-              smooth /= smoothNorm
-
-              // Folded ridged noise: zero crossings form sharp headland and
-              // inlet creases instead of rounded blobs.
-              let ridged = 0
-              let ridgeWeight = 1
-              let ridgeNorm = 0
-              for (let octave = 0; octave < COAST_RIDGE_FREQUENCIES.length; octave++) {
-                const frequency = COAST_RIDGE_FREQUENCIES[octave]
-                const fieldOffset = (COAST_SMOOTH_FREQUENCIES.length + octave) * 2
-                const ridge =
-                  2 *
-                    Math.abs(
-                      gradientNoise2D(
-                        u * frequency + coast[fieldOffset],
-                        v * frequency + coast[fieldOffset + 1],
-                        permutation,
-                      ),
-                    ) -
-                  1
-                ridged += ridge * ridgeWeight
-                ridgeNorm += ridgeWeight
-                ridgeWeight *= 0.68
-              }
-              ridged /= ridgeNorm
-
-              const smoothShaped =
-                detailExponent === 1 ? smooth : signedPow(smooth, detailExponent)
-              // Gain + slight inward bias keeps both bays and headlands
-              // pronounced without the whole island ballooning outward.
-              let signal = (smoothShaped * smoothMix + ridged * ridgeMix) * 1.5 + 0.22
-              if (signal > 1) {
-                signal = 1
-              } else if (signal < -1) {
-                signal = -1
-              }
-
-              distance += signal * detailAmplitude * fade
-            }
-          }
-        }
-
-        if (distance < 0) {
-          distance = 0
-        }
-
-        let mask: number
-
-        if (shelfWidth <= 0) {
-          // Sheer coastal edge: full terrain up to the shoreline.
-          mask = distance < islandRadius ? 1 : 0
-        } else {
-          const shelfT = (islandRadius - distance) / shelfWidth
-          if (shelfT <= 0) {
-            // Flat border land; boundary samples always land here because
-            // islandRadius <= 1 and coastline detail fades to zero at edges.
-            data[index] = islandBorderHeight
-            continue
-          }
-          if (shelfT >= 1) {
-            mask = 1
-          } else {
-            // Table lookup + linear interpolation approximates t^islandFalloff.
-            const position = shelfT * falloffScale
-            const lower = position | 0
-            const low = falloffTable[lower]
-            mask = low + (falloffTable[lower + 1] - low) * (position - lower)
-          }
-        }
-
-        if (mask <= 0) {
-          data[index] = islandBorderHeight
-          continue
-        }
-
-        let height = islandBorderHeight + data[index] * mask
-        if (height < 0) {
-          height = 0
-        } else if (height > 1) {
-          height = 1
-        }
-        data[index] = height
+      // Fast paths: far outside the coastline is flat border land; far
+      // inside is full mountain height with no mask lookup.
+      if (baseDistance - maxWarp >= islandRadius) {
+        data[index] = islandBorderHeight
+        continue
       }
+      if (baseDistance + maxWarp < fullInlandDistance) {
+        let fullHeight = islandBorderHeight + data[index]
+        if (fullHeight < 0) {
+          fullHeight = 0
+        } else if (fullHeight > 1) {
+          fullHeight = 1
+        }
+        data[index] = fullHeight
+        continue
+      }
+
+      let distance = baseDistance
+
+      if (maxWarp > 0) {
+        const edgeX = u < 1 - u ? u : 1 - u
+        const edgeDistance = edgeX < edgeY ? edgeX : edgeY
+        let fade = edgeDistance * inverseEdgeFade
+        if (fade > 1) {
+          fade = 1
+        }
+
+        if (fade > 0) {
+          if (islandNoiseWarp > 0) {
+            const low = gradientNoise2D(
+              noiseU * ISLAND_NOISE_FREQUENCY + islandOffsetX,
+              noiseV * ISLAND_NOISE_FREQUENCY + islandOffsetY,
+              permutation,
+            )
+            distance += low * islandNoiseWarp * fade
+          }
+
+          if (coastDetail > 0) {
+            // Multi-octave smooth detail for coves and peninsulas. A slow
+            // amplitude falloff keeps mid/high frequencies visible.
+            let smooth = 0
+            let smoothWeight = 1
+            let smoothNorm = 0
+            for (let octave = 0; octave < COAST_SMOOTH_FREQUENCIES.length; octave++) {
+              const frequency = COAST_SMOOTH_FREQUENCIES[octave]
+              smooth +=
+                smoothWeight *
+                gradientNoise2D(
+                  noiseU * frequency + coast[octave * 2],
+                  noiseV * frequency + coast[octave * 2 + 1],
+                  permutation,
+                )
+              smoothNorm += smoothWeight
+              smoothWeight *= 0.64
+            }
+            smooth /= smoothNorm
+
+            // Folded ridged noise: zero crossings form sharp headland and
+            // inlet creases instead of rounded blobs.
+            let ridged = 0
+            let ridgeWeight = 1
+            let ridgeNorm = 0
+            for (let octave = 0; octave < COAST_RIDGE_FREQUENCIES.length; octave++) {
+              const frequency = COAST_RIDGE_FREQUENCIES[octave]
+              const fieldOffset = (COAST_SMOOTH_FREQUENCIES.length + octave) * 2
+              const ridge =
+                2 *
+                  Math.abs(
+                    gradientNoise2D(
+                      noiseU * frequency + coast[fieldOffset],
+                      noiseV * frequency + coast[fieldOffset + 1],
+                      permutation,
+                    ),
+                  ) -
+                1
+              ridged += ridge * ridgeWeight
+              ridgeNorm += ridgeWeight
+              ridgeWeight *= 0.68
+            }
+            ridged /= ridgeNorm
+
+            const smoothShaped =
+              detailExponent === 1 ? smooth : signedPow(smooth, detailExponent)
+            // Gain + slight inward bias keeps both bays and headlands
+            // pronounced without the whole island ballooning outward.
+            let signal = (smoothShaped * smoothMix + ridged * ridgeMix) * 1.5 + 0.22
+            if (signal > 1) {
+              signal = 1
+            } else if (signal < -1) {
+              signal = -1
+            }
+
+            distance += signal * detailAmplitude * fade
+          }
+        }
+      }
+
+      if (distance < 0) {
+        distance = 0
+      }
+
+      let mask: number
+
+      if (shelfWidth <= 0) {
+        // Sheer coastal edge: full terrain up to the shoreline.
+        mask = distance < islandRadius ? 1 : 0
+      } else {
+        const shelfT = (islandRadius - distance) / shelfWidth
+        if (shelfT <= 0) {
+          // Flat border land; boundary samples always land here because
+          // islandRadius <= 1 and coastline detail fades to zero at edges.
+          data[index] = islandBorderHeight
+          continue
+        }
+        if (shelfT >= 1) {
+          mask = 1
+        } else {
+          // Table lookup + linear interpolation approximates t^islandFalloff.
+          const position = shelfT * falloffScale
+          const lower = position | 0
+          const low = falloffTable[lower]
+          mask = low + (falloffTable[lower + 1] - low) * (position - lower)
+        }
+      }
+
+      if (mask <= 0) {
+        data[index] = islandBorderHeight
+        continue
+      }
+
+      let height = islandBorderHeight + data[index] * mask
+      if (height < 0) {
+        height = 0
+      } else if (height > 1) {
+        height = 1
+      }
+      data[index] = height
     }
   }
+}
 
-  // --- Optional: soften over-steep mountains -------------------------------
-  // Before the edges are flattened, so they still end exactly at their target.
-  if (params.softenMountains) {
-    const waterLevel = params.islandMode ? islandBorderHeight : null
-    softenMountains(data, resolution, params.worldHeight, waterLevel)
+function erode(
+  data: Float32Array,
+  params: TerrainParams,
+  { width, height }: Pick<SampleWindow, 'width' | 'height'>,
+): void {
+  const { erosionIterations, erosionTalus, erosionStrength } = params
+  applyThermalErosion(data, width, height, erosionIterations, erosionTalus, erosionStrength)
+}
+
+/** Erosion, Island Mode and softening of one map by itself. Returns the shift. */
+function finishAlone(
+  data: Float32Array,
+  params: TerrainParams,
+  field: TerrainField,
+  tile: TerrainTile,
+  mapSize: number,
+): number | undefined {
+  const { resolution } = params
+  erode(data, params, { width: resolution, height: resolution })
+  if (params.islandMode) applyIsland(data, params, field, tile)
+  if (!params.softenMountains) return undefined
+  const waterLevel = params.islandMode ? params.islandBorderHeight : null
+  const cell = mapSize / (resolution - 1)
+  return softenMountains(data, resolution, resolution, cell, params.worldHeight, waterLevel)
+}
+
+/**
+ * Erosion and softening of a neighbour. Both look at the ground around every
+ * sample, so they work on a window that reaches beyond the tile. What they make
+ * of an edge still depends a little on the window, so tiles agree on a shared
+ * edge by taking it from a strip along it, and a corner from a square around it.
+ * Edges of the centre are taken from the centre.
+ */
+function finishNeighbour(
+  params: TerrainParams,
+  tile: TerrainTile,
+  mapSize: number,
+  centre: CentreRecord & { edges: MapEdges },
+  shapedWindow: (area: SampleWindow) => Float32Array,
+): Float32Array {
+  const { resolution } = params
+  const last = resolution - 1
+  const cell = mapSize / last
+  const margin = marginOfNeighbour(params, mapSize)
+  const finish = (area: SampleWindow): Float32Array => {
+    const data = shapedWindow(area)
+    erode(data, params, area)
+    if (params.softenMountains) {
+      const { width, height } = area
+      softenMountains(data, width, height, cell, params.worldHeight, null, centre.shift)
+    }
+    return data
+  }
+  /** Finish `columns` x `rows` samples together with the margin around them. */
+  const finishAround = (column: number, row: number, columns: number, rows: number) => {
+    const width = columns + 2 * margin
+    const height = rows + 2 * margin
+    const data = finish({ column: column - margin, row: row - margin, width, height })
+    const result = new Float32Array(columns * rows)
+    for (let i = 0; i < rows; i++) {
+      const start = (i + margin) * width + margin
+      result.set(data.subarray(start, start + columns), i * columns)
+    }
+    return result
   }
 
-  // --- Pass 5: edge / seam flattening --------------------------------------
-  if (params.edgeFlatten > 0) {
-    const edgeTarget = params.islandMode ? islandBorderHeight : valleyFloor
-    applyEdgeFlatten(data, resolution, params.edgeFlatten, edgeTarget)
+  const { edges } = centre
+  /** Agreed height of a tile corner; `x` and `y` count tiles across the grid. */
+  const cornerAt = (x: number, y: number): number => {
+    const onCentre = (x === 0 || x === 1) && (y === 0 || y === 1)
+    if (onCentre) return (y === 0 ? edges.north : edges.south)[x * last]
+    return finishAround(x * last, y * last, 1, 1)[0]
+  }
+  const north = tile.y
+  const west = tile.x
+  const corners = [0, 1].map((y) => [0, 1].map((x) => cornerAt(west + x, north + y)))
+  const reach = Math.min(margin, last / 2)
+  const settle = (strip: Float32Array, start: number, end: number): Float32Array => {
+    const startShift = start - strip[0]
+    const endShift = end - strip[last]
+    const settled = strip.map((height, i) => {
+      const shift = startShift * fadeFromEdge(i, reach) + endShift * fadeFromEdge(last - i, reach)
+      return Math.min(1, Math.max(0, height + shift))
+    })
+    settled[0] = start
+    settled[last] = end
+    return settled
+  }
+  /** Agreed heights along the north edge of tile row `y`. */
+  const rowEdge = (y: number, [start, end]: number[]): Float32Array => {
+    if (west === 0 && y === 0) return edges.north
+    if (west === 0 && y === 1) return edges.south
+    return settle(finishAround(west * last, y * last, resolution, 1), start, end)
+  }
+  /** Agreed heights along the west edge of tile column `x`. */
+  const columnEdge = (x: number, start: number, end: number): Float32Array => {
+    if (north === 0 && x === 0) return edges.west
+    if (north === 0 && x === 1) return edges.east
+    return settle(finishAround(x * last, north * last, 1, resolution), start, end)
+  }
+
+  const data = finishAround(west * last, north * last, resolution, resolution)
+  const agreed: MapEdges = {
+    north: rowEdge(north, corners[0]),
+    south: rowEdge(north + 1, corners[1]),
+    west: columnEdge(west, corners[0][0], corners[1][0]),
+    east: columnEdge(west + 1, corners[0][1], corners[1][1]),
+  }
+  moveEdges(data, resolution, agreed, reach)
+  return data
+}
+
+/**
+ * Generate a deterministic normalized mountain heightmap.
+ *
+ * Pipeline:
+ * 1. Evaluate ridged multifractal gradient noise per sample, optionally after
+ *    a two-octave 2D domain warp. When `breakOffStrength > 0`, fracture the
+ *    raw field with warped cellular fault blocks, rifts along cell borders,
+ *    and ridged fault noise.
+ * 2. Normalize the raw field to [0, 1] using its actual min/max, steepen
+ *    mid-slopes with `cliffSteepness`, blend in terracing (when enabled), lift
+ *    by `valleyFloor`, then optionally invert (`height = 1 - height`).
+ * 3. When `erosionIterations > 0` and `erosionStrength > 0`, relax steep
+ *    slopes with thermal/talus erosion over the interior cells: material
+ *    above `erosionTalus` slides from higher cells toward lower neighbours.
+ * 4. When `islandMode` is enabled, perturb radial distance with multi-octave
+ *    smooth and folded ridged coastline noise, shape the falloff across
+ *    `coastalShelfWidth`, and blend onto flat border land:
+ *    `islandBorderHeight + height * mask`. Boundary rows and columns always
+ *    equal `islandBorderHeight`.
+ * 5. When `skiSlopesEnabled` is true, resolve lift hubs and winding ski runs,
+ *    carve/graded corridors into the terrain, and attach the run polylines and
+ *    hubs as `skiSlopes` on the returned heightmap. Ski carving skips the
+ *    outer border ring, and island-mode flat border land is left untouched.
+ * 6. When `edgeFlatten > 0`, smoothly blend the outer border band toward
+ *    `islandBorderHeight` (island mode) or `valleyFloor` (otherwise), pinning
+ *    the outermost row/column to that target at `edgeFlatten = 1`.
+ *
+ * `tileX` and `tileY` choose a neighbour of the terrain instead. It continues
+ * the same noise, uses the height range of the centre map, and has exactly the
+ * edges of the tiles next to it.
+ *
+ * The returned buffer is row-major with row 0 at the top. `byteOrder` and
+ * `flipY` are serialization-only options and are intentionally ignored here.
+ */
+export function generateHeightmap(
+  params: TerrainParams,
+  onSkiProgress?: (done: number, total: number) => void,
+): Heightmap {
+  return generateTerrain(params, { onSkiProgress }).heightmap
+}
+
+/**
+ * `generateHeightmap`, plus the record of the centre map that makes the next
+ * neighbour faster. The result does not depend on which of the options that
+ * save work are given.
+ */
+export function generateTerrain(
+  params: TerrainParams,
+  options: GenerateTerrainOptions = {},
+): GeneratedTerrain {
+  validateParams(params)
+
+  const { resolution } = params
+  const tile: TerrainTile = { x: params.tileX ?? 0, y: params.tileY ?? 0 }
+  const { data, centre } = options.withoutRuns ?? makeTerrain(params, tile, options)
+  if (data.length !== resolution * resolution) {
+    throw new RangeError('withoutRuns must have the resolution of the terrain.')
   }
 
   // --- Pass 6: optional ski slopes -----------------------------------------
   // Last on purpose: every run is checked against the terrain that is returned.
   let skiSlopes: SkiSlopesData | undefined
+  let withoutRuns: Float32Array | undefined
   if (params.skiSlopesEnabled) {
-    skiSlopes = applySkiSlopes(data, resolution, params, onSkiProgress)
+    if (options.keepWithoutRuns) withoutRuns = data.slice()
+    // Manual hubs are places on the centre map.
+    const skiParams: TerrainParams = isCentreTile(tile)
+      ? params
+      : { ...params, skiHubMode: 'auto', skiManualHubs: [] }
+    skiSlopes = applySkiSlopes(data, resolution, skiParams, options.onSkiProgress)
   }
 
-  const result: Heightmap = {
+  const heightmap: Heightmap = {
     data,
     width: resolution,
     height: resolution,
   }
   if (skiSlopes !== undefined) {
-    result.skiSlopes = skiSlopes
+    heightmap.skiSlopes = skiSlopes
   }
-  return result
+  return withoutRuns === undefined ? { heightmap, centre } : { heightmap, centre, withoutRuns }
+}
+
+/** Everything up to edge flattening: the terrain that ski runs are added to. */
+function makeTerrain(
+  params: TerrainParams,
+  tile: TerrainTile,
+  { mapSize = getMapSizeMeters(params.resolution), samples, ...options }: GenerateTerrainOptions,
+): { data: Float32Array; centre: CentreRecord } {
+  const { resolution } = params
+  const field = createTerrainField(params, mapSize)
+  const sampleRaw = (area: SampleWindow) =>
+    findSamples(samples, area) ?? sampleWindow(field, resolution, area)
+  let data: Float32Array
+  let centre: CentreRecord
+
+  if (isCentreTile(tile)) {
+    ;({ data, centre } = makeCentre(params, field, mapSize, sampleRaw))
+  } else {
+    centre = options.centre ?? makeCentre(params, field, mapSize, sampleRaw).centre
+    const range = { ...centre, grid: measureGridRange(field) }
+    const sampled = windowOfNeighbour(params, tile, mapSize)
+    const raw = sampleRaw(sampled)
+    const shapedWindow = (window: SampleWindow) => {
+      const heights = cropWindow(raw, sampled, window)
+      shapeHeights(heights, params, field.reliefScale, range, window)
+      return heights
+    }
+    if (centre.edges === undefined) {
+      data = shapedWindow(windowOfTile(tile, resolution))
+      finishAlone(data, params, field, tile, mapSize)
+    } else {
+      data = finishNeighbour(params, tile, mapSize, { ...centre, edges: centre.edges }, shapedWindow)
+    }
+  }
+
+  // --- Pass 5: edge / seam flattening --------------------------------------
+  if (params.edgeFlatten > 0) {
+    const edgeTarget = params.islandMode ? params.islandBorderHeight : params.valleyFloor
+    applyEdgeFlatten(data, resolution, params.edgeFlatten, edgeTarget)
+  }
+  return { data, centre }
+}
+
+/** The centre map up to softening, and what its neighbours need to know about it. */
+function makeCentre(
+  params: TerrainParams,
+  field: TerrainField,
+  mapSize: number,
+  sampleRaw: (area: SampleWindow) => Float32Array,
+): { data: Float32Array; centre: CentreRecord } {
+  const { resolution } = params
+  const tile: TerrainTile = { x: 0, y: 0 }
+  const area = windowOfTile(tile, resolution)
+  const data = sampleRaw(area)
+  const range = measureRange(data)
+  shapeHeights(data, params, field.reliefScale, range, area)
+  const shift = finishAlone(data, params, field, tile, mapSize)
+  if (!needsSharedEdges(params)) return { data, centre: range }
+  return { data, centre: { ...range, edges: readEdges(data, resolution), shift } }
 }

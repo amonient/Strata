@@ -11,6 +11,7 @@ import {
   PRESET_FILE_VERSION,
   serializePresetJson,
 } from './presetFile.ts'
+import { DEFAULT_FOREST } from './engine/forests.ts'
 import { SKI_RANGES } from './engine/skiRules.ts'
 import type { PresetFileState } from './presetFile.ts'
 import {
@@ -29,6 +30,7 @@ function sampleState(): PresetFileState {
   return {
     resolution: 2049,
     seedInput: '  Alpine Pass #7  ',
+    tile: { x: -2, y: 1 },
     shaping: {
       ...fractured.shaping,
       lowestSummit: 0.42,
@@ -56,6 +58,7 @@ function sampleState(): PresetFileState {
         { id: 'summit-2', kind: 'top', x: 0.7, y: 0.25 },
       ],
     },
+    forest: { enabled: true, cover: 0.35, maxSlope: 40, treeLine: 0.55, pisteClearance: 18 },
     exportSettings: { byteOrder: 'big', flipY: false },
     preview: { kind: '3d', mode: 'grayscale', terrainHeightScale: 0.75 },
   }
@@ -580,5 +583,51 @@ describe('preset filenames and browser download', () => {
       () => downloadPresetJson(createDefaultPresetFileState()),
       /browser environment/,
     )
+  })
+})
+
+describe('preset tile', () => {
+  const document = () => JSON.parse(serializePresetJson(sampleState())) as Record<string, unknown>
+
+  it('takes the centre for older files, without an issue', () => {
+    const { tile: _tile, ...older } = document()
+    const { state, issues } = parsePresetJson(JSON.stringify(older))
+    assert.deepEqual(state.tile, { x: 0, y: 0 })
+    assert.deepEqual(issues, [])
+  })
+
+  it('reports tiles outside the grid', () => {
+    for (const tile of [{ x: 3, y: 0 }, { x: 0.5, y: 0 }, { x: 1 }, 'east', null]) {
+      const { state, issues } = parsePresetJson(JSON.stringify({ ...document(), tile }))
+      assert.deepEqual(state.tile, { x: 0, y: 0 })
+      assert.deepEqual(issues, ['tile'])
+    }
+  })
+})
+
+describe('preset forests', () => {
+  const document = () => JSON.parse(serializePresetJson(sampleState())) as Record<string, unknown>
+
+  it('takes the defaults for older files, without an issue', () => {
+    const { forest: _forest, ...older } = document()
+    const { state, issues } = parsePresetJson(JSON.stringify(older))
+    assert.deepEqual(state.forest, DEFAULT_FOREST)
+    assert.equal(state.forest.enabled, false)
+    assert.deepEqual(issues, [])
+  })
+
+  it('replaces only what is invalid, and reports it', () => {
+    const forest = { enabled: 'yes', cover: 0, maxSlope: 40, treeLine: 1.2 }
+    const { state, issues } = parsePresetJson(JSON.stringify({ ...document(), forest }))
+    assert.deepEqual(state.forest, { ...DEFAULT_FOREST, maxSlope: 40 })
+    assert.deepEqual(issues, [
+      'forest.enabled',
+      'forest.cover',
+      'forest.treeLine',
+      'forest.pisteClearance',
+    ])
+    const broken = parsePresetJson(JSON.stringify({ ...document(), forest: [] }))
+    assert.deepEqual(broken.state.forest, DEFAULT_FOREST)
+    assert.deepEqual(broken.issues, ['forest'])
   })
 })

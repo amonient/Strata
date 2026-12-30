@@ -1,7 +1,7 @@
 import { createRawFileName } from '../engine/exportRaw.ts'
 import { createSkiDataFileName } from '../engine/exportSkiData.ts'
 import { formatDuration, formatFileSize } from '../format.ts'
-import type { ByteOrder, Seed } from '../types/terrain.ts'
+import type { ByteOrder, Seed, TerrainTile } from '../types/terrain.ts'
 import { SegmentedControl } from './SegmentedControl.tsx'
 import type { SegmentedOption } from './SegmentedControl.tsx'
 
@@ -21,12 +21,13 @@ export interface ExportPanelProps {
   onByteOrderChange: (order: ByteOrder) => void
   onFlipYChange: (flipY: boolean) => void
   onExport: () => void
-  /** Whether the finished terrain has ski runs or lift hubs. */
+  /** Whether the finished terrain has ski runs, lift hubs or forests. */
   hasSkiData: boolean
   onExportSkiData: () => void
   width: number
   height: number
   seed: Seed
+  tile: TerrainTile
   exportNotice: string | null
 }
 
@@ -44,11 +45,12 @@ export function ExportPanel({
   width,
   height,
   seed,
+  tile,
   exportNotice,
 }: ExportPanelProps) {
   const canExport = status === 'ready'
   const canExportSkiData = canExport && hasSkiData
-  const fileName = createRawFileName({ width, height, seed })
+  const fileName = createRawFileName({ width, height, seed, tile })
   const fileSize = formatFileSize(width * height * 2)
 
   return (
@@ -134,12 +136,12 @@ export function ExportPanel({
         onClick={onExportSkiData}
         className="mt-2 flex w-full items-center justify-center rounded-xl border border-stone-700 bg-stone-950/50 px-4 py-2.5 text-sm font-medium text-stone-200 transition hover:border-emerald-400/50 hover:text-emerald-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300 disabled:cursor-not-allowed disabled:border-stone-800 disabled:text-stone-500"
       >
-        Export Ski Data
+        Export Ski &amp; Forest Data
       </button>
       <p className="mt-1.5 text-xs leading-5 text-stone-500">
         {canExport && !hasSkiData
-          ? 'This terrain has no ski runs or lift hubs to export.'
-          : 'Ski runs and lift hubs as JSON, in metres from the terrain’s south-west corner.'}
+          ? 'This terrain has no ski runs, lift hubs or forest areas to export.'
+          : 'Ski runs, lift hubs and forest areas as JSON for the SkiRunGizmos script in Unity.'}
       </p>
 
       <div className="mt-3 space-y-1 text-xs" aria-live="polite">
@@ -168,7 +170,7 @@ export function ExportPanel({
         {status === 'ready' && (
           <p className="font-mono text-[11px] break-all text-stone-500">
             Will save {fileName}
-            {canExportSkiData && ` or ${createSkiDataFileName({ width, height, seed })}`}
+            {canExportSkiData && ` or ${createSkiDataFileName({ width, height, seed, tile })}`}
           </p>
         )}
         {exportNotice !== null && (

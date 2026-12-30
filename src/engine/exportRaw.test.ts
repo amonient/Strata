@@ -124,6 +124,16 @@ describe('RAW filenames and browser download helper', () => {
       createRawFileName({ width: 4033, height: 4033, seed: -7 }),
       'mountain_4033x4033_seed--7.raw',
     )
+    const neighbour = { width: 1025, height: 1025, tile: { x: 2, y: -1 } }
+    assert.equal(
+      createRawFileName({ ...neighbour, seed: 1234 }),
+      'mountain_1025x1025_seed-1234_tile-e2-n1.raw',
+    )
+    assert.equal(createRawFileName(neighbour), 'mountain_1025x1025_tile-e2-n1.raw')
+    assert.equal(
+      createRawFileName({ ...neighbour, tile: { x: 0, y: 0 } }),
+      'mountain_1025x1025.raw',
+    )
   })
 
   it('omits the seed suffix when no usable seed is supplied', () => {

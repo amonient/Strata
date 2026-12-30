@@ -55,7 +55,8 @@ export interface LayoutMap {
  * `lowestSummit` is the height of the lowest summit relative to the highest. At
  * its default, heights are drawn at random. Any other value spreads the summits
  * of `map` evenly over the whole range, in the order they would have had, and
- * corrects them for everything else that changes their height.
+ * corrects them for everything else that changes their height. Summits beyond
+ * those get heights from the same range, but are not corrected.
  */
 export function createMountainLayout(
   seed32: number,
@@ -156,9 +157,12 @@ export function createMountainLayout(
     .forEach(({ i }, rank, { length }) => {
       targets[i] = 1 - (range * rank) / Math.max(1, length - 1)
     })
+  const updateRidgeEnds = () => {
+    for (let cell = 0; cell < cells; cell++) ridgeEndHeight[cell] = summitHeight[ridgeEnd[cell]]
+  }
   const setHeights = (heights: readonly number[]) => {
     summits.forEach(({ cell }, i) => (summitHeight[cell] = heights[i]))
-    for (let cell = 0; cell < cells; cell++) ridgeEndHeight[cell] = summitHeight[ridgeEnd[cell]]
+    updateRidgeEnds()
   }
   setHeights(targets)
   for (let round = 0; round < HEIGHT_ROUNDS; round++) {
@@ -170,7 +174,76 @@ export function createMountainLayout(
     const highest = Math.max(...wanted)
     setHeights(wanted.map((height) => height / highest))
   }
+
+  // Neighbours of the map see further summits. Only change those that cannot
+  // reach the map, so that it stays the same.
+  const kept = findReachingCells(measureBounds(map), summitX, summitY, ridgeX, ridgeY, ridgeEnd)
+  for (const { cell } of summits) kept.add(cell)
+  const correction =
+    summits.reduce((sum, { cell }, i) => sum + summitHeight[cell] / targets[i], 0) / summits.length
+  for (let cell = 0; cell < cells; cell++) {
+    if (kept.has(cell)) continue
+    const random = (summitHeight[cell] - DEFAULT_LOWEST_SUMMIT) / (1 - DEFAULT_LOWEST_SUMMIT)
+    summitHeight[cell] = Math.min(1, (lowestSummit + range * random) * correction)
+  }
+  updateRidgeEnds()
   return layout
+}
+
+/** Part of the layout that a map shows, in layout positions. */
+interface LayoutBounds {
+  west: number
+  east: number
+  north: number
+  south: number
+}
+
+/** Cells whose summit or ridge may be seen within `bounds`, with their ridge ends. */
+function findReachingCells(
+  bounds: LayoutBounds,
+  summitX: Float64Array,
+  summitY: Float64Array,
+  ridgeX: Float64Array,
+  ridgeY: Float64Array,
+  ridgeEnd: Int32Array,
+): Set<number> {
+  const mask = LAYOUT_PERIOD - 1
+  // Ridges are checked at points, so allow for the ground between those.
+  const steps = 16
+  const reach = MOUNTAIN_RADIUS + CREST_ROUNDING + 0.1
+  const cells = new Set<number>()
+  for (let row = Math.floor(bounds.north) - 3; row <= bounds.south + 3; row++) {
+    for (let column = Math.floor(bounds.west) - 4; column <= bounds.east + 3; column++) {
+      const cell = (row & mask) * LAYOUT_PERIOD + (column & mask)
+      for (let k = 0; k <= steps; k++) {
+        const x = column + summitX[cell] + (ridgeX[cell] * k) / steps
+        const y = row + summitY[cell] + (ridgeY[cell] * k) / steps
+        const dx = Math.max(0, bounds.west - x, x - bounds.east)
+        const dy = Math.max(0, bounds.north - y, y - bounds.south)
+        if (Math.hypot(dx, dy) > reach) continue
+        cells.add(cell).add(ridgeEnd[cell])
+        break
+      }
+    }
+  }
+  return cells
+}
+
+/** The layout positions seen on the map, found at points close together. */
+function measureBounds(map: LayoutMap): LayoutBounds {
+  const steps = Math.ceil(map.size / SUMMIT_SEARCH_STEP)
+  const position = new Float64Array(2)
+  const bounds = { west: Infinity, east: -Infinity, north: Infinity, south: -Infinity }
+  for (let j = 0; j <= steps; j++) {
+    for (let i = 0; i <= steps; i++) {
+      map.warp((i / steps) * map.size, (j / steps) * map.size, position)
+      bounds.west = Math.min(bounds.west, position[0])
+      bounds.east = Math.max(bounds.east, position[0])
+      bounds.north = Math.min(bounds.north, position[1])
+      bounds.south = Math.max(bounds.south, position[1])
+    }
+  }
+  return bounds
 }
 
 interface LayoutSummit {

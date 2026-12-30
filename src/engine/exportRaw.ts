@@ -1,4 +1,5 @@
-import type { Heightmap, Seed } from '../types/terrain.ts'
+import type { Heightmap, Seed, TerrainTile } from '../types/terrain.ts'
+import { CENTRE_TILE, tileFileSuffix } from './tiles.ts'
 
 /**
  * Unity Terrain "Import Raw..." checklist
@@ -54,6 +55,8 @@ export interface RawFileNameOptions {
   name?: string
   /** Optional seed included as `_seed-<value>`. */
   seed?: Seed
+  /** Neighbours are marked, e.g. `_tile-e2-n1`; the centre is not. */
+  tile?: TerrainTile
 }
 
 export interface DownloadRawOptions extends RawExportOptions {
@@ -61,6 +64,8 @@ export interface DownloadRawOptions extends RawExportOptions {
   name?: string
   /** Optional seed included as `_seed-<value>`. */
   seed?: Seed
+  /** Neighbours are marked, e.g. `_tile-e2-n1`; the centre is not. */
+  tile?: TerrainTile
 }
 
 function validateDimensions(width: number, height: number): void {
@@ -163,18 +168,19 @@ export function createRawFileName({
   height,
   name = 'mountain',
   seed,
+  tile = CENTRE_TILE,
 }: RawFileNameOptions): string {
   validateDimensions(width, height)
 
   const prefix = sanitizeName(name)
   const size = `${width}x${height}`
 
-  if (seed === undefined) {
-    return `${prefix}_${size}.raw`
-  }
-
-  const seedLabel = sanitizeSeed(seed)
-  return seedLabel ? `${prefix}_${size}_seed-${seedLabel}.raw` : `${prefix}_${size}.raw`
+  const seedLabel = seed === undefined ? '' : sanitizeSeed(seed)
+  const parts = [prefix, size]
+  if (seedLabel !== '') parts.push(`seed-${seedLabel}`)
+  const tileLabel = tileFileSuffix(tile)
+  if (tileLabel !== '') parts.push(tileLabel)
+  return `${parts.join('_')}.raw`
 }
 
 /**
@@ -222,6 +228,7 @@ export function downloadRawHeightmap(
     height: heightmap.height,
     name: options.name,
     seed: options.seed,
+    tile: options.tile,
   })
 
   downloadBlob(new Blob([buffer], { type: 'application/octet-stream' }), fileName)

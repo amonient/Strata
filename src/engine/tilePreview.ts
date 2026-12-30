@@ -1,0 +1,40 @@
+import type { Heightmap, TerrainParams } from '../types/terrain.ts'
+import { generateTerrain } from './generateHeightmap.ts'
+import type { CentreRecord } from './generateHeightmap.ts'
+import { listTiles, TILE_REACH, TILES_PER_SIDE } from './tiles.ts'
+import { getMapSizeMeters } from './worldScale.ts'
+
+/** Samples along each edge of a tile in the grid preview. */
+export const PREVIEW_TILE_SAMPLES = 49
+export const PREVIEW_GRID_SAMPLES = (PREVIEW_TILE_SAMPLES - 1) * TILES_PER_SIDE + 1
+
+/**
+ * A small heightmap of the whole grid of neighbours, north at the top. It leaves
+ * out erosion, softening and ski runs, which need the full resolution.
+ */
+export function generateGridPreview(params: TerrainParams): Heightmap {
+  const mapSize = getMapSizeMeters(params.resolution)
+  const small: TerrainParams = {
+    ...params,
+    resolution: PREVIEW_TILE_SAMPLES,
+    erosionIterations: 0,
+    softenMountains: false,
+    skiSlopesEnabled: false,
+  }
+  const data = new Float32Array(PREVIEW_GRID_SAMPLES ** 2)
+  let centre: CentreRecord | undefined
+  for (const tile of listTiles()) {
+    const terrain = generateTerrain({ ...small, tileX: tile.x, tileY: tile.y }, { mapSize, centre })
+    centre = terrain.centre
+    const left = (tile.x + TILE_REACH) * (PREVIEW_TILE_SAMPLES - 1)
+    const top = (tile.y + TILE_REACH) * (PREVIEW_TILE_SAMPLES - 1)
+    for (let row = 0; row < PREVIEW_TILE_SAMPLES; row++) {
+      const start = row * PREVIEW_TILE_SAMPLES
+      data.set(
+        terrain.heightmap.data.subarray(start, start + PREVIEW_TILE_SAMPLES),
+        (top + row) * PREVIEW_GRID_SAMPLES + left,
+      )
+    }
+  }
+  return { data, width: PREVIEW_GRID_SAMPLES, height: PREVIEW_GRID_SAMPLES }
+}

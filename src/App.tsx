@@ -1,16 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ExportPanel } from './components/ExportPanel.tsx'
 import type { GenerationStatus } from './components/ExportPanel.tsx'
+import { ForestControls } from './components/ForestControls.tsx'
 import { OutputControls } from './components/OutputControls.tsx'
 import { PresetPicker } from './components/PresetPicker.tsx'
 import type { PresetFileNotice } from './components/PresetPicker.tsx'
 import { PreviewPanel } from './components/PreviewPanel.tsx'
 import type { PreviewKind } from './components/PreviewPanel.tsx'
 import { ShapingControls } from './components/ShapingControls.tsx'
+import { TileGrid } from './components/TileGrid.tsx'
 import { UnityImportReference } from './components/UnityImportReference.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
 import { downloadSkiData, hasSkiData } from './engine/exportSkiData.ts'
-import { generateHeightmapInWorker } from './engine/heightmapWorkerClient.ts'
+import { DEFAULT_FOREST, measureForestGround, placeForests } from './engine/forests.ts'
+import type { ForestSettings } from './engine/forests.ts'
+import {
+  generateGridPreviewInWorker,
+  generateHeightmapInWorker,
+} from './engine/heightmapWorkerClient.ts'
+import { CENTRE_TILE, isCentreTile } from './engine/tiles.ts'
 import type { SkiProgress } from './engine/workerProtocol.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
 import { DEFAULT_WORLD_HEIGHT, getMapSize } from './engine/worldScale.ts'
@@ -37,6 +45,7 @@ import type {
   SkiManualHub,
   StandardResolution,
   TerrainParams,
+  TerrainTile,
 } from './types/terrain.ts'
 
 /** Wait briefly after the last slider/input change before spawning a worker. */
@@ -45,11 +54,13 @@ const GENERATION_DEBOUNCE_MS = 120
 /**
  * Key describing the generation-relevant parameters only.
  *
- * Preview-only ski overlay toggles, manual hubs in auto mode, and ski shaping
+ * Preview-only ski overlay toggles, manual hubs in auto mode or on neighbours, and ski shaping
  * values and the terrain height in metres while ski slopes are disabled do not
  * change the heightmap, so they are normalized away to avoid needless worker runs.
  */
 function createGenerationKey(params: TerrainParams): string {
+  const usesManualHubs =
+    params.skiHubMode !== 'auto' && params.tileX === 0 && params.tileY === 0
   if (!params.skiSlopesEnabled) {
     return JSON.stringify({
       ...params,
@@ -63,22 +74,42 @@ function createGenerationKey(params: TerrainParams): string {
   return JSON.stringify({
     ...params,
     skiShowOverlay: true,
-    skiManualHubs: params.skiHubMode === 'auto' ? [] : params.skiManualHubs,
+    skiManualHubs: usesManualHubs ? params.skiManualHubs : [],
   })
+}
+
+/** Parameters of the small preview of all neighbours, without what it leaves out. */
+function createGridParams(params: TerrainParams): TerrainParams {
+  return {
+    ...params,
+    ...DEFAULT_SKI,
+    skiManualHubs: [],
+    tileX: 0,
+    tileY: 0,
+    worldHeight: DEFAULT_WORLD_HEIGHT,
+    erosionIterations: 0,
+  }
 }
 
 interface GeneratedTerrain {
   heightmap: Heightmap
   seed: Seed
+  tile: TerrainTile
   worldHeight: number
   softened: boolean
+  /** Height of the flat land around the island, or null without Island Mode. */
+  islandBorderHeight: number | null
   generationMs: number
 }
 
 export default function App() {
   const [resolution, setResolution] = useState<StandardResolution>(DEFAULT_RESOLUTION)
   const [seedInput, setSeedInput] = useState(DEFAULT_SEED_INPUT)
+  const [tile, setTile] = useState<TerrainTile>(CENTRE_TILE)
   const [shaping, setShaping] = useState<ShapingParams>(() => ({ ...DEFAULT_SHAPING }))
+  const [forestSettings, setForestSettings] = useState<ForestSettings>(() => ({
+    ...DEFAULT_FOREST,
+  }))
   const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({
     ...DEFAULT_EXPORT_SETTINGS,
   }))
@@ -87,6 +118,8 @@ export default function App() {
   const [terrainHeightScale, setTerrainHeightScale] = useState(DEFAULT_TERRAIN_HEIGHT_SCALE)
 
   const [status, setStatus] = useState<GenerationStatus>('idle')
+  const [gridPreview, setGridPreview] = useState<Heightmap | null>(null)
+  const [gridStatus, setGridStatus] = useState<'updating' | 'ready' | 'error'>('updating')
   const [skiProgress, setSkiProgress] = useState<SkiProgress | null>(null)
   const [result, setResult] = useState<GeneratedTerrain | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -99,8 +132,8 @@ export default function App() {
   // Export flags are deliberately excluded here so toggling byte order or
   // flipY never triggers a heightmap regeneration.
   const generationParams = useMemo(
-    () => buildTerrainParams(shaping, resolution, resolvedSeed, DEFAULT_EXPORT_SETTINGS),
-    [shaping, resolution, resolvedSeed],
+    () => buildTerrainParams(shaping, resolution, resolvedSeed, DEFAULT_EXPORT_SETTINGS, tile),
+    [shaping, resolution, resolvedSeed, tile],
   )
   const generationParamsRef = useRef(generationParams)
   generationParamsRef.current = generationParams
@@ -109,15 +142,44 @@ export default function App() {
     [generationParams],
   )
 
+  // Clicking another tile keeps this key, so the grid is not drawn again.
+  const gridKey = useMemo(
+    () => JSON.stringify(createGridParams(generationParams)),
+    [generationParams],
+  )
+
   const terrainParams = useMemo(
-    () => buildTerrainParams(shaping, resolution, resolvedSeed, exportSettings),
-    [shaping, resolution, resolvedSeed, exportSettings],
+    () => buildTerrainParams(shaping, resolution, resolvedSeed, exportSettings, tile),
+    [shaping, resolution, resolvedSeed, exportSettings, tile],
   )
 
   const mapSize = getMapSize(resolution)
   const activePresetId = useMemo(() => findMatchingPresetId(shaping), [shaping])
+  const isCentre = isCentreTile(tile)
   const activeHubPlacementMode =
-    shaping.skiSlopesEnabled && shaping.skiHubMode !== 'auto' ? hubPlacementMode : null
+    isCentre && shaping.skiSlopesEnabled && shaping.skiHubMode !== 'auto' ? hubPlacementMode : null
+  // Runs and softening are made for one height. Other terrain can be any height,
+  // and is not made again when it changes.
+  const resultWorldHeight =
+    result === null || result.softened || result.heightmap.skiSlopes !== undefined
+      ? (result?.worldHeight ?? shaping.worldHeight)
+      : shaping.worldHeight
+  const forestGround = useMemo(
+    () =>
+      result === null || !forestSettings.enabled
+        ? null
+        : measureForestGround(result.heightmap, {
+            worldHeight: resultWorldHeight,
+            islandBorderHeight: result.islandBorderHeight,
+            seed: result.seed,
+            tile: result.tile,
+          }),
+    [result, resultWorldHeight, forestSettings.enabled],
+  )
+  const forest = useMemo(
+    () => (forestGround === null ? null : placeForests(forestGround, forestSettings)),
+    [forestGround, forestSettings],
+  )
   const showSkiOverlay = shaping.skiSlopesEnabled && shaping.skiShowOverlay
 
   useEffect(() => {
@@ -143,8 +205,10 @@ export default function App() {
           setResult({
             heightmap,
             seed: params.seed,
+            tile: { x: params.tileX ?? 0, y: params.tileY ?? 0 },
             worldHeight: params.worldHeight,
             softened: params.softenMountains,
+            islandBorderHeight: params.islandMode ? params.islandBorderHeight : null,
             generationMs: performance.now() - startedAt,
           })
           setStatus('ready')
@@ -167,6 +231,32 @@ export default function App() {
       controller.abort()
     }
   }, [generationKey])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setGridStatus('updating')
+    const timeout = window.setTimeout(() => {
+      const params = createGridParams(generationParamsRef.current)
+      generateGridPreviewInWorker(params, controller.signal)
+        .then((preview) => {
+          if (controller.signal.aborted) return
+          setGridPreview(preview)
+          setGridStatus('ready')
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setGridStatus('error')
+        })
+    }, GENERATION_DEBOUNCE_MS)
+    return () => {
+      window.clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [gridKey])
+
+  function handleTileChange(next: TerrainTile) {
+    setTile(next)
+    setHubPlacementMode(null)
+  }
 
   function handleShapingChange(next: ShapingParams) {
     setShaping(next)
@@ -252,10 +342,12 @@ export default function App() {
     return {
       resolution,
       seedInput,
+      tile: { ...tile },
       shaping: {
         ...shaping,
         skiManualHubs: shaping.skiManualHubs.map((hub) => ({ ...hub })),
       },
+      forest: { ...forestSettings },
       exportSettings: { ...exportSettings },
       preview: {
         kind: previewKind,
@@ -283,7 +375,9 @@ export default function App() {
 
       setResolution(state.resolution)
       setSeedInput(state.seedInput)
+      setTile(state.tile)
       setShaping(state.shaping)
+      setForestSettings(state.forest)
       setExportSettings(state.exportSettings)
       setPreviewKind(state.preview.kind)
       setPreviewMode(state.preview.mode)
@@ -307,6 +401,11 @@ export default function App() {
         message: `Preset import failed: ${error instanceof Error ? error.message : String(error)}`,
       })
     }
+  }
+
+  function handleForestChange(next: ForestSettings) {
+    setForestSettings(next)
+    setExportNotice(null)
   }
 
   function handleRandomizeSeed() {
@@ -334,6 +433,7 @@ export default function App() {
         flipY: terrainParams.flipY,
         name: 'mountain',
         seed: result.seed,
+        tile: result.tile,
       })
       setExportNotice(`Saved ${fileName}`)
     } catch (error) {
@@ -350,14 +450,16 @@ export default function App() {
 
     try {
       const fileName = downloadSkiData(result.heightmap, {
-        worldHeight: result.worldHeight,
+        worldHeight: resultWorldHeight,
+        forest,
         name: 'mountain',
         seed: result.seed,
+        tile: result.tile,
       })
       setExportNotice(`Saved ${fileName}`)
     } catch (error) {
       setExportNotice(
-        `Ski data export failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Ski and forest data export failed: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
   }
@@ -423,13 +525,26 @@ export default function App() {
               onSeedInputChange={setSeedInput}
               onRandomizeSeed={handleRandomizeSeed}
             />
+            <TileGrid
+              tile={tile}
+              onTileChange={handleTileChange}
+              preview={gridPreview}
+              updating={gridStatus === 'updating'}
+              failed={gridStatus === 'error'}
+            />
             <ShapingControls
               shaping={shaping}
+              isCentre={isCentre}
               onChange={handleShapingChange}
               hubPlacementMode={activeHubPlacementMode}
               onHubPlacementModeChange={handleHubPlacementModeChange}
               onUndoManualHub={handleUndoManualHub}
               onClearManualHubs={handleClearManualHubs}
+            />
+            <ForestControls
+              settings={forestSettings}
+              onChange={handleForestChange}
+              worldHeight={shaping.worldHeight}
             />
             <ExportPanel
               status={status}
@@ -440,11 +555,12 @@ export default function App() {
               onByteOrderChange={handleByteOrderChange}
               onFlipYChange={handleFlipYChange}
               onExport={handleExport}
-              hasSkiData={hasSkiData(result?.heightmap)}
+              hasSkiData={hasSkiData(result?.heightmap, forest)}
               onExportSkiData={handleExportSkiData}
               width={resolution}
               height={resolution}
               seed={result?.seed ?? resolvedSeed}
+              tile={result?.tile ?? tile}
               exportNotice={exportNotice}
             />
             <UnityImportReference
@@ -453,6 +569,7 @@ export default function App() {
               mapWidth={mapSize.width}
               mapDepth={mapSize.depth}
               worldHeight={shaping.worldHeight}
+              tile={tile}
               byteOrder={exportSettings.byteOrder}
               flipY={exportSettings.flipY}
             />
@@ -472,6 +589,7 @@ export default function App() {
               mapSize={result === null ? mapSize.width : getMapSize(result.heightmap.width).width}
               mountainsSoftened={result?.softened ?? false}
               showSkiOverlay={showSkiOverlay}
+              forest={forest}
               hubPlacementMode={activeHubPlacementMode}
               onPlaceHub={handlePlaceManualHub}
             />

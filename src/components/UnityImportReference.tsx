@@ -1,5 +1,6 @@
+import { getTilePosition } from '../engine/tiles.ts'
 import { formatFileSize, groupThousands } from '../format.ts'
-import type { ByteOrder } from '../types/terrain.ts'
+import type { ByteOrder, TerrainTile } from '../types/terrain.ts'
 
 export interface UnityImportReferenceProps {
   width: number
@@ -8,8 +9,13 @@ export interface UnityImportReferenceProps {
   mapWidth: number
   mapDepth: number
   worldHeight: number
+  tile: TerrainTile
   byteOrder: ByteOrder
   flipY: boolean
+}
+
+function formatPosition(meters: number): string {
+  return `${meters < 0 ? '−' : ''}${groupThousands(Math.abs(meters))}`
 }
 
 /**
@@ -22,9 +28,11 @@ export function UnityImportReference({
   mapWidth,
   mapDepth,
   worldHeight,
+  tile,
   byteOrder,
   flipY,
 }: UnityImportReferenceProps) {
+  const position = getTilePosition(tile, mapWidth)
   const rawBytes = width * height * 2
   const byteOrderLabel = byteOrder === 'little' ? 'Windows (little-endian)' : 'Mac (big-endian)'
   const flipLabel = flipY ? 'Off' : 'On'
@@ -127,6 +135,22 @@ export function UnityImportReference({
           </dd>
           <dd className="mt-0.5 text-xs leading-5 text-stone-500">
             Enter these as Terrain Width, Height and Length in Unity&apos;s Terrain Inspector.
+          </dd>
+        </div>
+
+        <div className="rounded-xl border border-stone-800 bg-stone-950/50 p-3 sm:col-span-2">
+          <dt className="text-[11px] font-medium tracking-wide text-stone-500 uppercase">
+            Terrain position
+          </dt>
+          <dd
+            data-testid="unity-terrain-position"
+            className="mt-1 font-mono text-sm font-semibold text-emerald-200"
+          >
+            X {formatPosition(position.x)} · Y 0 · Z {formatPosition(position.z)}
+          </dd>
+          <dd className="mt-0.5 text-xs leading-5 text-stone-500">
+            Transform position relative to the centre terrain. Use the same Terrain Size for every
+            neighbour, or their edges will not meet.
           </dd>
         </div>
       </dl>

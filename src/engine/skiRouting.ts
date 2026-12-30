@@ -43,34 +43,29 @@ export interface RouteGrid {
   heights: Float32Array
 }
 
-/** Average a value of every pixel over the pixels around each grid point. */
-function averageOnGrid(
-  resolution: number,
-  block: number,
-  blurPasses: number,
-  valueAt: (column: number, row: number, node: number) => number,
-): { count: number; values: Float32Array } {
+const blockSize = (map: SkiMap) => Math.max(1, Math.round(GRID_SPACING / map.cell))
+
+/** Average the ground around each grid point, then smooth it. */
+export function createRouteGrid(map: SkiMap): RouteGrid {
+  const { data, resolution, cell, heightScale } = map
+  const block = blockSize(map)
   const count = Math.floor((resolution - 1) / block) + 1
   let values = new Float32Array(count * count)
   const reach = block >> 1
   for (let row = 0; row < count; row++) {
+    const firstY = Math.max(0, row * block - reach)
+    const lastY = Math.min(resolution - 1, row * block + reach)
     for (let column = 0; column < count; column++) {
+      const firstX = Math.max(0, column * block - reach)
+      const lastX = Math.min(resolution - 1, column * block + reach)
       let sum = 0
-      let samples = 0
-      for (let dy = -reach; dy <= reach; dy++) {
-        const y = row * block + dy
-        if (y < 0 || y >= resolution) continue
-        for (let dx = -reach; dx <= reach; dx++) {
-          const x = column * block + dx
-          if (x < 0 || x >= resolution) continue
-          sum += valueAt(x, y, row * count + column)
-          samples++
-        }
+      for (let y = firstY; y <= lastY; y++) {
+        for (let x = firstX; x <= lastX; x++) sum += data[y * resolution + x] * heightScale
       }
-      values[row * count + column] = sum / samples
+      values[row * count + column] = sum / ((lastY - firstY + 1) * (lastX - firstX + 1))
     }
   }
-  for (let pass = 0; pass < blurPasses; pass++) {
+  for (let pass = 0; pass < GRID_BLUR_PASSES; pass++) {
     const blurred = new Float32Array(values.length)
     for (let row = 0; row < count; row++) {
       const up = Math.max(0, row - 1) * count
@@ -85,20 +80,6 @@ function averageOnGrid(
     }
     values = blurred
   }
-  return { count, values }
-}
-
-const blockSize = (map: SkiMap) => Math.max(1, Math.round(GRID_SPACING / map.cell))
-
-export function createRouteGrid(map: SkiMap): RouteGrid {
-  const { data, resolution, cell, heightScale } = map
-  const block = blockSize(map)
-  const { count, values } = averageOnGrid(
-    resolution,
-    block,
-    GRID_BLUR_PASSES,
-    (x, y) => data[y * resolution + x] * heightScale,
-  )
   return { count, spacing: block * cell, heights: values }
 }
 
@@ -119,19 +100,49 @@ interface SlopeRange {
 function measureSlopeRange(map: SkiMap, limits: SkiLimits, stride: number): SlopeRange {
   const { data, resolution, cell, heightScale } = map
   const block = blockSize(map)
-  const average = (valueAt: (natural: number, step: number, node: number) => number) =>
-    averageOnGrid(resolution, block, 0, (x, y, node) => {
-      const i = y * resolution + x
-      const before = (stride === 1 ? x : y) > 0 ? i - stride : i
-      const natural = (data[i] - data[before]) * heightScale
-      const step = Math.abs(natural) > STEEP_GROUND_STEP ? limits.steepStep : limits.step
-      return valueAt(natural, step * STEP_SHARE, node)
-    }).values
-  const slope = average((natural) => natural)
-  const step = average((_, allowed) => allowed)
-  const cliffs = average((natural, allowed, node) =>
-    Math.max(0, Math.abs(natural - slope[node]) - allowed),
-  )
+  const count = Math.floor((resolution - 1) / block) + 1
+  const reach = block >> 1
+  const slope = new Float32Array(count * count)
+  const step = new Float32Array(count * count)
+  const cliffs = new Float32Array(count * count)
+  const gentleStep = limits.step * STEP_SHARE
+  const steepStep = limits.steepStep * STEP_SHARE
+  // Every pixel of the map is read twice here, so this makes no calls per pixel.
+  for (let row = 0, node = 0; row < count; row++) {
+    const firstY = Math.max(0, row * block - reach)
+    const lastY = Math.min(resolution - 1, row * block + reach)
+    for (let column = 0; column < count; column++, node++) {
+      const firstX = Math.max(0, column * block - reach)
+      const lastX = Math.min(resolution - 1, column * block + reach)
+      const samples = (lastY - firstY + 1) * (lastX - firstX + 1)
+      let slopeSum = 0
+      let stepSum = 0
+      for (let y = firstY; y <= lastY; y++) {
+        for (let x = firstX; x <= lastX; x++) {
+          const i = y * resolution + x
+          const before = (stride === 1 ? x : y) > 0 ? i - stride : i
+          const natural = (data[i] - data[before]) * heightScale
+          slopeSum += natural
+          stepSum += Math.abs(natural) > STEEP_GROUND_STEP ? steepStep : gentleStep
+        }
+      }
+      slope[node] = slopeSum / samples
+      step[node] = stepSum / samples
+      const middle = slope[node]
+      let cliffSum = 0
+      for (let y = firstY; y <= lastY; y++) {
+        for (let x = firstX; x <= lastX; x++) {
+          const i = y * resolution + x
+          const before = (stride === 1 ? x : y) > 0 ? i - stride : i
+          const natural = (data[i] - data[before]) * heightScale
+          const allowed = Math.abs(natural) > STEEP_GROUND_STEP ? steepStep : gentleStep
+          const beyond = Math.abs(natural - middle) - allowed
+          if (beyond > 0) cliffSum += beyond
+        }
+      }
+      cliffs[node] = cliffSum / samples
+    }
+  }
   const room = step.map((allowed, i) => Math.max(0, allowed - CLIFF_WEIGHT * cliffs[i]) / cell)
   return {
     low: slope.map((middle, i) => middle / cell - room[i]),
@@ -424,6 +435,14 @@ export function createRoutePlanner(map: SkiMap, grid: RouteGrid, limits: SkiLimi
   // The added step applies along rows and columns, so both limit the slope.
   const east = measureSlopeRange(map, limits, 1)
   const south = measureSlopeRange(map, limits, map.resolution)
+  /** `east.low`, `east.high`, `south.low` and `south.high` of each point side by side. */
+  const slopeRanges = new Float32Array(grid.heights.length * 4)
+  for (let i = 0; i < grid.heights.length; i++) {
+    slopeRanges[i * 4] = east.low[i]
+    slopeRanges[i * 4 + 1] = east.high[i]
+    slopeRanges[i * 4 + 2] = south.low[i]
+    slopeRanges[i * 4 + 3] = south.high[i]
+  }
   const middleOf = ({ low, high }: SlopeRange, i: number) => (low[i] + high[i]) / 2
   const roomOf = ({ low, high }: SlopeRange, i: number) => (high[i] - low[i]) / 2
   /** Steepest climb of the ground a piste can level out, a little generous. */
@@ -599,11 +618,197 @@ export function createRoutePlanner(map: SkiMap, grid: RouteGrid, limits: SkiLimi
     return estimate
   }
 
+  /** What stays the same during one search. */
+  interface Search {
+    request: RouteRequest
+    reached: ReachedStates
+    estimate: CostEstimate
+    terrain: Terrain
+    /** North-west corner of the area searched, in cells. */
+    leftCell: number
+    topCell: number
+    startAccess: readonly number[]
+    /** `access` values of the hubs that can be reached. */
+    endZones: ReadonlySet<number>
+    costPerDrop: number
+  }
+
+  const { heights } = grid
+  const perSpacing = 1 / grid.spacing
+  const nodeAt = (px: number, py: number) =>
+    Math.round(py * perSpacing) * grid.count + Math.round(px * perSpacing)
+  const costToGo = (estimate: CostEstimate, px: number, py: number) =>
+    estimate.costs[
+      (((py * perSpacing + 0.5) | 0) - estimate.firstRow) * estimate.columns +
+        ((px * perSpacing + 0.5) | 0) -
+        estimate.firstColumn
+    ]
+
+  /**
+   * Take every step a route may take next from a state. This runs millions of
+   * times. It is a function of its own, outside `find`, because JavaScript
+   * engines keep functions fast that are called often, but kept giving up on
+   * one long loop holding all of this.
+   */
+  function expand(search: Search, entry: number, ground: number): void {
+    const { request, reached, estimate, leftCell, topCell, startAccess, endZones, costPerDrop } =
+      search
+    const { steep, blocked } = search.terrain
+    const { access, penalty, maxSlope, minSlope } = request
+    const lowEdge = request.margin
+    const highEdge = map.size - request.margin
+    const here = reached.cost[entry]
+    const heading = (reached.state[entry] >> 1) % HEADINGS
+    const px = reached.x[entry]
+    const py = reached.y[entry]
+    const pisteOffset = reached.offset[entry]
+    const lastTurn = reached.turn[entry]
+    const from = reached.origin[entry]
+
+    for (let t = 0; t < TURNS.length; t++) {
+      const nx = px + stepX[heading * TURNS.length + t]
+      const ny = py + stepY[heading * TURNS.length + t]
+      if (nx < lowEdge || ny < lowEdge || nx > highEdge || ny > highEdge) continue
+      const column = ((nx / cellSize) | 0) - leftCell
+      const row = ((ny / cellSize) | 0) - topCell
+      if (column < 0 || row < 0 || column >= columns || row >= columns) continue
+      const nextHeading = (heading + TURNS[t] + HEADINGS) % HEADINGS
+      const place =
+        ((row + topCell) * mapColumns + column + leftCell) * HEADINGS + nextHeading
+      if (blocked[place] !== 0) continue
+      const next = ((row * columns + column) * HEADINGS + nextHeading) * 2
+      // The two entries of the place this step leads to: on it, or dug in.
+      const onto = reached.slots[next] - 1
+      const into = reached.slots[next + 1] - 1
+      const node =
+        ((ny * perSpacing + 0.5) | 0) * grid.count + ((nx * perSpacing + 0.5) | 0)
+      const zone = access[node]
+      if (zone !== ACCESS_FREE && zone !== startAccess[from] && !endZones.has(zone)) continue
+      const toGo = costToGo(estimate, nx, ny)
+      if (toGo === Infinity) continue
+
+      const swing = TURNS[t] * lastTurn < 0 ? SWING_COST : 0
+      // The terrain can only add to this, so skip sampling it when that is
+      // already no better than a known way here or a finished route.
+      const least = here + stepLength * (1 + TURN_COSTS[t] + swing + penalty[node])
+      if (onto >= 0 && least >= reached.cost[onto] && into >= 0 && least >= reached.cost[into]) {
+        continue
+      }
+
+      const nextGround = sampleGrid(grid, heights, nx, ny)
+      const ax = acrossX[nextHeading]
+      const ay = acrossY[nextHeading]
+      const first = sampleGrid(grid, heights, nx + ax * reach, ny + ay * reach) - nextGround
+      const second = sampleGrid(grid, heights, nx - ax * reach, ny - ay * reach) - nextGround
+      const natural = (first - second) / (2 * reach)
+      const tilt = natural > sideSlope ? sideSlope : natural < -sideSlope ? -sideSlope : natural
+
+      // The step limit only allows certain slopes along rows and columns. At
+      // the centre and near both edges, that leaves a range of gradients.
+      const alongEast = ay
+      const alongSouth = -ax
+      const tiltEast = tilt * ax
+      const tiltSouth = tilt * ay
+      let gentlest = minSlope
+      let steepest = maxSlope
+      // The end of the range that bounds the gentlest gradient, by direction.
+      const eastFirst = alongEast > 0 ? 1 : 0
+      const southFirst = alongSouth > 0 ? 3 : 2
+      for (let side = -1; side <= 1; side++) {
+        const at =
+          4 * (side === 0 ? node : nodeAt(nx + side * ax * inner, ny + side * ay * inner))
+        if (alongEast > 0.05 || alongEast < -0.05) {
+          const low = (tiltEast - slopeRanges[at + eastFirst]) / alongEast
+          const high = (tiltEast - slopeRanges[at + 1 - eastFirst]) / alongEast
+          if (low > gentlest) gentlest = low
+          if (high < steepest) steepest = high
+        } else if (tiltEast > slopeRanges[at + 1] || tiltEast < slopeRanges[at]) {
+          gentlest = Infinity
+        }
+        if (alongSouth > 0.05 || alongSouth < -0.05) {
+          const low = (tiltSouth - slopeRanges[at + southFirst]) / alongSouth
+          const high = (tiltSouth - slopeRanges[at + 5 - southFirst]) / alongSouth
+          if (low > gentlest) gentlest = low
+          if (high < steepest) steepest = high
+        } else if (tiltSouth > slopeRanges[at + 3] || tiltSouth < slopeRanges[at + 2]) {
+          gentlest = Infinity
+        }
+        // Neither limit can recover, so the other places need not be looked at.
+        if (gentlest > steepest) break
+      }
+      if (gentlest > steepest) {
+        blocked[place] = 1
+        continue
+      }
+
+      const drop = ground - nextGround
+      // Grade the piste towards the ground without leaving the allowed band.
+      const wanted = (drop + pisteOffset * 0.35) / stepLength
+      const graded = wanted < gentlest ? gentlest : wanted > steepest ? steepest : wanted
+      // On steep ground, also try to dig in ahead of a turn.
+      const choices = steep[node] !== 0 && steepest > graded ? 2 : 1
+      for (let choice = 0; choice < choices; choice++) {
+        const slope = choice === 0 ? graded : steepest
+        const nextOffset = pisteOffset + drop - slope * stepLength
+        if (nextOffset > maxCentre || nextOffset < -maxCentre) continue
+        const dug = nextOffset < -DUG_IN
+        let target = reached.slots[dug ? next + 1 : next] - 1
+        if (target >= 0 && reached.closed[target] !== 0) continue
+
+        // Change needed at both piste edges to keep the side slope allowed.
+        let edge = Math.max(
+          Math.abs(tilt * reach - first + nextOffset),
+          Math.abs(-tilt * reach - second + nextOffset),
+        )
+        let narrow = 0
+        if (edge > maxEdge) {
+          if (narrowReach >= reach) continue
+          const dx = ax * narrowReach
+          const dy = ay * narrowReach
+          const middle = nextGround + nextOffset
+          edge = Math.max(
+            Math.abs(tilt * narrowReach + middle - sampleGrid(grid, heights, nx + dx, ny + dy)),
+            Math.abs(middle - tilt * narrowReach - sampleGrid(grid, heights, nx - dx, ny - dy)),
+          )
+          if (edge > maxEdge) continue
+          narrow = NARROW_COST
+        }
+        const used = Math.max(
+          Math.abs(tiltEast - slope * alongEast - middleOf(east, node)) /
+            Math.max(1e-6, roomOf(east, node)),
+          Math.abs(tiltSouth - slope * alongSouth - middleOf(south, node)) /
+            Math.max(1e-6, roomOf(south, node)),
+        )
+        const total =
+          here +
+          stepLength *
+            (gradientCost(slope, request) +
+              (nextOffset / maxCentre) ** 2 +
+              STEP_COST * used ** 4 +
+              narrow +
+              TURN_COSTS[t] +
+              swing +
+              penalty[node])
+        if (target < 0) target = reached.add(dug ? next + 1 : next)
+        else if (total >= reached.cost[target]) continue
+        reached.cost[target] = total
+        reached.parent[target] = entry
+        reached.x[target] = nx
+        reached.y[target] = ny
+        reached.offset[target] = nextOffset
+        reached.turn[target] = TURNS[t]
+        reached.origin[target] = from
+        // A piste above the ground has that much more height to lose.
+        heap.push(total + HASTE * (toGo + costPerDrop * nextOffset), target)
+      }
+    }
+  }
+
   function find(request: RouteRequest): PlannedRoute | null {
     known ??= new ReachedStates(stateCount)
     const reached = known
     reached.clear()
-    const { starts, access, penalty, endCost, ends } = request
+    const { starts, access, endCost, ends } = request
     const [centre] = starts
     const areaCells = Math.round(AREA_STEP / cellSize)
     const firstCell = (middle: number) =>
@@ -618,18 +823,12 @@ export function createRoutePlanner(map: SkiMap, grid: RouteGrid, limits: SkiLimi
     const topCell = firstCell(centre.y)
     const left = leftCell * cellSize
     const top = topCell * cellSize
-    const lowEdge = request.margin
-    const highEdge = map.size - request.margin
     const { maxSlope, minSlope } = request
-    const { steep, blocked } = findTerrain(request)
-    const heights = grid.heights
-    const perSpacing = 1 / grid.spacing
+    const terrain = findTerrain(request)
     const startHeights = starts.map((start) => sampleGrid(grid, heights, start.x, start.y))
     const startAccess = starts.map((start) => start.access)
     const highest = Math.max(...startHeights)
 
-    const nodeAt = (px: number, py: number) =>
-      Math.round(py * perSpacing) * grid.count + Math.round(px * perSpacing)
     const stateAt = (px: number, py: number, heading: number) =>
       ((((py / cellSize) | 0) - topCell) * columns + ((px / cellSize) | 0) - leftCell) *
         HEADINGS * 2 +
@@ -661,16 +860,12 @@ export function createRoutePlanner(map: SkiMap, grid: RouteGrid, limits: SkiLimi
     })
     const endZones = new Set(reachable.map((end) => end.access))
     const estimate = estimateCosts(request, left, top, lowest, costPerDrop)
-    const { costs } = estimate
-    const costToGo = (px: number, py: number) =>
-      costs[
-        (((py * perSpacing + 0.5) | 0) - estimate.firstRow) * estimate.columns +
-          ((px * perSpacing + 0.5) | 0) -
-          estimate.firstColumn
-      ]
+    const search: Search = {
+      request, reached, estimate, terrain, leftCell, topCell, startAccess, endZones, costPerDrop,
+    }
     heap.size = 0
     starts.forEach((start, index) => {
-      const toGo = costToGo(start.x, start.y)
+      const toGo = costToGo(estimate, start.x, start.y)
       if (toGo === Infinity) return
       for (let heading = 0; heading < HEADINGS; heading++) {
         if (!suits(start.surface, heading)) continue
@@ -702,8 +897,6 @@ export function createRoutePlanner(map: SkiMap, grid: RouteGrid, limits: SkiLimi
       const px = reached.x[entry]
       const py = reached.y[entry]
       const ground = sampleGrid(grid, heights, px, py)
-      const pisteOffset = reached.offset[entry]
-      const lastTurn = reached.turn[entry]
       const from = reached.origin[entry]
 
       if (startHeights[from] - ground >= request.minDrop) {
@@ -733,135 +926,7 @@ export function createRoutePlanner(map: SkiMap, grid: RouteGrid, limits: SkiLimi
         }
       }
 
-      for (let t = 0; t < TURNS.length; t++) {
-        const nx = px + stepX[heading * TURNS.length + t]
-        const ny = py + stepY[heading * TURNS.length + t]
-        if (nx < lowEdge || ny < lowEdge || nx > highEdge || ny > highEdge) continue
-        const column = ((nx / cellSize) | 0) - leftCell
-        const row = ((ny / cellSize) | 0) - topCell
-        if (column < 0 || row < 0 || column >= columns || row >= columns) continue
-        const nextHeading = (heading + TURNS[t] + HEADINGS) % HEADINGS
-        const place =
-          ((row + topCell) * mapColumns + column + leftCell) * HEADINGS + nextHeading
-        if (blocked[place] !== 0) continue
-        const next = ((row * columns + column) * HEADINGS + nextHeading) * 2
-        // The two entries of the place this step leads to: on it, or dug in.
-        const onto = reached.slots[next] - 1
-        const into = reached.slots[next + 1] - 1
-        const node =
-          ((ny * perSpacing + 0.5) | 0) * grid.count + ((nx * perSpacing + 0.5) | 0)
-        const zone = access[node]
-        if (zone !== ACCESS_FREE && zone !== startAccess[from] && !endZones.has(zone)) continue
-        const toGo = costToGo(nx, ny)
-        if (toGo === Infinity) continue
-
-        const swing = TURNS[t] * lastTurn < 0 ? SWING_COST : 0
-        // The terrain can only add to this, so skip sampling it when that is
-        // already no better than a known way here or a finished route.
-        const least = here + stepLength * (1 + TURN_COSTS[t] + swing + penalty[node])
-        if (onto >= 0 && least >= reached.cost[onto] && into >= 0 && least >= reached.cost[into]) {
-          continue
-        }
-
-        const nextGround = sampleGrid(grid, heights, nx, ny)
-        const ax = acrossX[nextHeading]
-        const ay = acrossY[nextHeading]
-        const first = sampleGrid(grid, heights, nx + ax * reach, ny + ay * reach) - nextGround
-        const second = sampleGrid(grid, heights, nx - ax * reach, ny - ay * reach) - nextGround
-        const natural = (first - second) / (2 * reach)
-        const tilt = natural > sideSlope ? sideSlope : natural < -sideSlope ? -sideSlope : natural
-
-        // The step limit only allows certain slopes along rows and columns. At
-        // the centre and near both edges, that leaves a range of gradients.
-        const alongEast = ay
-        const alongSouth = -ax
-        const tiltEast = tilt * ax
-        const tiltSouth = tilt * ay
-        let gentlest = minSlope
-        let steepest = maxSlope
-        for (let side = -1; side <= 1; side++) {
-          const at = side === 0 ? node : nodeAt(nx + side * ax * inner, ny + side * ay * inner)
-          if (alongEast > 0.05) {
-            gentlest = Math.max(gentlest, (tiltEast - east.high[at]) / alongEast)
-            steepest = Math.min(steepest, (tiltEast - east.low[at]) / alongEast)
-          } else if (alongEast < -0.05) {
-            gentlest = Math.max(gentlest, (tiltEast - east.low[at]) / alongEast)
-            steepest = Math.min(steepest, (tiltEast - east.high[at]) / alongEast)
-          } else if (tiltEast > east.high[at] || tiltEast < east.low[at]) gentlest = Infinity
-          if (alongSouth > 0.05) {
-            gentlest = Math.max(gentlest, (tiltSouth - south.high[at]) / alongSouth)
-            steepest = Math.min(steepest, (tiltSouth - south.low[at]) / alongSouth)
-          } else if (alongSouth < -0.05) {
-            gentlest = Math.max(gentlest, (tiltSouth - south.low[at]) / alongSouth)
-            steepest = Math.min(steepest, (tiltSouth - south.high[at]) / alongSouth)
-          } else if (tiltSouth > south.high[at] || tiltSouth < south.low[at]) gentlest = Infinity
-        }
-        if (gentlest > steepest) {
-          blocked[place] = 1
-          continue
-        }
-
-        const drop = ground - nextGround
-        // Grade the piste towards the ground without leaving the allowed band.
-        const wanted = (drop + pisteOffset * 0.35) / stepLength
-        const graded = wanted < gentlest ? gentlest : wanted > steepest ? steepest : wanted
-        // On steep ground, also try to dig in ahead of a turn.
-        const choices = steep[node] !== 0 && steepest > graded ? 2 : 1
-        for (let choice = 0; choice < choices; choice++) {
-          const slope = choice === 0 ? graded : steepest
-          const nextOffset = pisteOffset + drop - slope * stepLength
-          if (nextOffset > maxCentre || nextOffset < -maxCentre) continue
-          const dug = nextOffset < -DUG_IN
-          let target = reached.slots[dug ? next + 1 : next] - 1
-          if (target >= 0 && reached.closed[target] !== 0) continue
-
-          // Change needed at both piste edges to keep the side slope allowed.
-          let edge = Math.max(
-            Math.abs(tilt * reach - first + nextOffset),
-            Math.abs(-tilt * reach - second + nextOffset),
-          )
-          let narrow = 0
-          if (edge > maxEdge) {
-            if (narrowReach >= reach) continue
-            const dx = ax * narrowReach
-            const dy = ay * narrowReach
-            const middle = nextGround + nextOffset
-            edge = Math.max(
-              Math.abs(tilt * narrowReach + middle - sampleGrid(grid, heights, nx + dx, ny + dy)),
-              Math.abs(middle - tilt * narrowReach - sampleGrid(grid, heights, nx - dx, ny - dy)),
-            )
-            if (edge > maxEdge) continue
-            narrow = NARROW_COST
-          }
-          const used = Math.max(
-            Math.abs(tiltEast - slope * alongEast - middleOf(east, node)) /
-              Math.max(1e-6, roomOf(east, node)),
-            Math.abs(tiltSouth - slope * alongSouth - middleOf(south, node)) /
-              Math.max(1e-6, roomOf(south, node)),
-          )
-          const total =
-            here +
-            stepLength *
-              (gradientCost(slope, request) +
-                (nextOffset / maxCentre) ** 2 +
-                STEP_COST * used ** 4 +
-                narrow +
-                TURN_COSTS[t] +
-                swing +
-                penalty[node])
-          if (target < 0) target = reached.add(dug ? next + 1 : next)
-          else if (total >= reached.cost[target]) continue
-          reached.cost[target] = total
-          reached.parent[target] = entry
-          reached.x[target] = nx
-          reached.y[target] = ny
-          reached.offset[target] = nextOffset
-          reached.turn[target] = TURNS[t]
-          reached.origin[target] = from
-          // A piste above the ground has that much more height to lose.
-          heap.push(total + HASTE * (toGo + costPerDrop * nextOffset), target)
-        }
-      }
+      expand(search, entry, ground)
     }
     if (bestEntry < 0) return null
 

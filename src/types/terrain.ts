@@ -17,6 +17,15 @@ export type TerrainResolution = StandardResolution | number
 /** Deterministic terrain seed: strings are hashed, integers are used directly. */
 export type Seed = string | number
 
+/**
+ * Position of a terrain in the grid of neighbours: `x` counts tiles to the east,
+ * `y` to the south, like columns and rows. The centre is `{ x: 0, y: 0 }`.
+ */
+export interface TerrainTile {
+  x: number
+  y: number
+}
+
 /** Byte order used when encoding raw heightmap exports. */
 export type ByteOrder = 'little' | 'big'
 
@@ -127,6 +136,14 @@ export interface TerrainParams {
 
   /** Seed for repeatable output. Integer numbers map directly to uint32; other values are hashed. */
   seed: Seed
+
+  /**
+   * Which neighbour of the terrain to make: whole tiles to the east and south of
+   * it, in [-2, 2]. Neighbours share their edge samples exactly. Default `0`,
+   * the terrain itself.
+   */
+  tileX?: number
+  tileY?: number
 
   /**
    * Physical elevation of normalized height 1 in world metres, in [10, 5000].

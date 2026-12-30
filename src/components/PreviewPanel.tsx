@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
+import { FOREST_OVERLAY_COLOR, renderForestOverlay } from '../engine/forestOverlay.ts'
+import type { ForestMap } from '../engine/forests.ts'
 import { renderPreview } from '../engine/renderPreview.ts'
 import type { PreviewMode } from '../engine/renderPreview.ts'
 import {
@@ -81,6 +83,8 @@ export interface PreviewPanelProps {
   mountainsSoftened: boolean
   /** Draw generated ski runs and hubs over the 2D preview when data is available. */
   showSkiOverlay: boolean
+  /** Forest areas to draw over the 2D preview, or null when they are off. */
+  forest: ForestMap | null
   /** Active manual hub placement mode, or null when not placing. */
   hubPlacementMode: SkiHubKind | null
   /** Called with normalized [0, 1] preview coordinates on 2D placement clicks. */
@@ -100,6 +104,7 @@ export function PreviewPanel({
   mapSize,
   mountainsSoftened,
   showSkiOverlay,
+  forest,
   hubPlacementMode,
   onPlaceHub,
 }: PreviewPanelProps) {
@@ -135,6 +140,9 @@ export function PreviewPanel({
           height: PREVIEW_SIZE,
           exaggeration: PREVIEW_EXAGGERATION,
         })
+        if (forest !== null) {
+          renderForestOverlay(canvas, forest)
+        }
         if (showSkiOverlay && heightmap.skiSlopes !== undefined) {
           renderSkiOverlay(canvas, heightmap.skiSlopes, {
             width: PREVIEW_SIZE,
@@ -151,7 +159,7 @@ export function PreviewPanel({
     } catch (error) {
       setRenderError(error instanceof Error ? error.message : String(error))
     }
-  }, [heightmap, mode, previewKind, mesh, view, showSkiOverlay])
+  }, [heightmap, mode, previewKind, mesh, view, showSkiOverlay, forest])
 
   // React attaches wheel listeners passively, so use a native non-passive
   // listener to stop the page from scrolling while zooming the 3D preview.
@@ -478,6 +486,21 @@ export function PreviewPanel({
             </div>
           )}
         </div>
+      )}
+
+      {forest !== null && (
+        <p
+          data-testid="forest-legend"
+          className="mt-3 flex items-center gap-2 rounded-xl border border-stone-800 bg-stone-950/60 px-3 py-2 text-[11px] text-stone-400"
+        >
+          <span
+            aria-hidden="true"
+            className="inline-block h-2.5 w-2.5 rounded-sm"
+            style={{ backgroundColor: FOREST_OVERLAY_COLOR }}
+          />
+          <span className="font-medium text-stone-300">Forest areas</span>
+          {Math.round(forest.share * 100)}% of this terrain{is3d && ' · shown in 2D'}
+        </p>
       )}
 
       {is3d && (
