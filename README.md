@@ -1,6 +1,11 @@
-<p align="center"><img src="./STRATA_Png.png" width="100" alt="Strata logo" /></p>
+<p align="center">
+  <source media="(prefers-color-scheme: dark)" srcset="Strata_Light.png" width="260"> 
+  <source media="(prefers-color-scheme: light)" srcset="Strata_Dark.png" width="260">
+  <img alt="Strata Logo" src="Strata_Light.png" width="260">
+</p>
 
 <h1 align="center">Strata</h1>
+
 
 <p align="center">
   <strong>A lightweight local web app for generating low-poly stylized mountain heightmaps for Unity terrains.</strong>
