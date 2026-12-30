@@ -52,11 +52,11 @@ const LIGHT_X = Math.sin(LIGHT_AZIMUTH) * Math.cos(LIGHT_ALTITUDE)
 const LIGHT_Y = Math.sin(LIGHT_ALTITUDE)
 /** World z points south, so the north component of the light is negated. */
 const LIGHT_Z = -Math.cos(LIGHT_AZIMUTH) * Math.cos(LIGHT_ALTITUDE)
-const SHADING_AMBIENT = 0.34
+const SHADING_AMBIENT = 0.42
 
-const BACKGROUND_TOP = [34, 32, 29] as const
-const BACKGROUND_BOTTOM = [14, 13, 12] as const
-const GROUND_COLOR = [19, 18, 16] as const
+const BACKGROUND_TOP = [214, 221, 230] as const
+const BACKGROUND_BOTTOM = [238, 241, 244] as const
+const GROUND_COLOR = [208, 215, 224] as const
 
 /** Ground plate corners in world space (row 0 is north, so north is negative z). */
 const GROUND_CORNERS: readonly (readonly [number, number, number])[] = [
@@ -68,13 +68,13 @@ const GROUND_CORNERS: readonly (readonly [number, number, number])[] = [
 
 /** Height-based color ramp (normalized height -> base RGB before lighting). */
 const PALETTE_STOPS: readonly (readonly [number, number, number, number])[] = [
-  [0, 58, 76, 80],
-  [0.2, 66, 102, 92],
-  [0.42, 104, 130, 102],
-  [0.62, 150, 144, 114],
-  [0.78, 186, 170, 144],
-  [0.9, 218, 212, 202],
-  [1, 244, 246, 246],
+  [0, 126, 143, 138],
+  [0.2, 148, 162, 152],
+  [0.42, 178, 184, 176],
+  [0.62, 212, 215, 214],
+  [0.78, 236, 239, 242],
+  [0.9, 250, 252, 255],
+  [1, 255, 255, 255],
 ]
 
 const PALETTE_SIZE = 256
@@ -306,9 +306,10 @@ function shadeTriangle(
     PALETTE_SIZE - 1,
   )
 
-  const r = Math.min(255, Math.round(PALETTE_R[paletteIndex] * shade))
-  const g = Math.min(255, Math.round(PALETTE_G[paletteIndex] * shade))
-  const b = Math.min(255, Math.round(PALETTE_B[paletteIndex] * shade))
+  // Shadows turn blue, as on snow in printed ski maps.
+  const r = Math.min(255, Math.round(PALETTE_R[paletteIndex] * 1.12 * shade ** 1.15))
+  const g = Math.min(255, Math.round(PALETTE_G[paletteIndex] * 1.1 * shade ** 0.95))
+  const b = Math.min(255, Math.round(PALETTE_B[paletteIndex] * 1.08 * shade ** 0.62))
   return packColor(r, g, b)
 }
 
@@ -681,7 +682,7 @@ function renderTerrain3DInto(target: RenderTarget, mesh: Terrain3DMesh, view: Te
   const resolvedView = normalizeTerrain3DView(view)
   const camera = createCamera(resolvedView, mesh.terrainHeightScale, width, height)
 
-  // Vertical stone-toned backdrop gradient, one fill per row.
+  // Vertical pale backdrop gradient, one fill per row.
   const top = BACKGROUND_TOP
   const bottom = BACKGROUND_BOTTOM
   for (let y = 0; y < height; y++) {

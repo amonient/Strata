@@ -1,11 +1,16 @@
-import { useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
+import { generateThumbnailInWorker } from '../engine/heightmapWorkerClient.ts'
+import {
+  createTerrain3DField,
+  createTerrain3DMesh,
+  DEFAULT_TERRAIN_3D_VIEW,
+  renderTerrain3D,
+} from '../engine/renderPreview3d.ts'
+import { buildTerrainParams, DEFAULT_SEED_INPUT, parseSeedInput } from '../presets.ts'
 import type { TerrainPreset } from '../presets.ts'
-
-export interface PresetFileNotice {
-  tone: 'success' | 'warning' | 'error'
-  message: string
-}
+import type { Heightmap } from '../types/terrain.ts'
+import { PLAIN_BUTTON } from './settings.tsx'
 
 export interface PresetPickerProps {
   activePresetId: string | null
@@ -13,159 +18,145 @@ export interface PresetPickerProps {
   presets: readonly TerrainPreset[]
   onExportPreset: () => void
   onImportPresetFile: (file: File) => void
-  presetNotice: PresetFileNotice | null
 }
 
-const NOTICE_TONE_CLASS: Record<PresetFileNotice['tone'], string> = {
-  success: 'text-emerald-300',
-  warning: 'text-amber-300',
-  error: 'text-red-300',
+const THUMBNAIL_VIEW = { ...DEFAULT_TERRAIN_3D_VIEW, zoom: 1.5 }
+/** Map size of the pictures: large enough for a few real-size mountains. */
+const THUMBNAIL_MAP = 2049
+const THUMBNAIL_RELIEF = 0.36
+
+/** Picture of a preset. Always the same seed, so that the presets can be compared. */
+function PresetThumbnail({ preset }: { preset: TerrainPreset }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [heightmap, setHeightmap] = useState<Heightmap | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const seed = parseSeedInput(DEFAULT_SEED_INPUT)
+    generateThumbnailInWorker(buildTerrainParams(preset.shaping, THUMBNAIL_MAP, seed))
+      .then((made) => {
+        if (!cancelled) setHeightmap(made)
+      })
+      // The name alone is enough to pick a preset.
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [preset])
+
+  useLayoutEffect(() => {
+    if (canvasRef.current === null || heightmap === null) return
+    const mesh = createTerrain3DMesh(createTerrain3DField(heightmap), {
+      terrainHeightScale: THUMBNAIL_RELIEF,
+    })
+    renderTerrain3D(canvasRef.current, mesh, THUMBNAIL_VIEW)
+  }, [heightmap])
+
+  return (
+    <canvas ref={canvasRef} width={360} height={270} aria-hidden="true" className="block w-full" />
+  )
 }
 
+/** Button with the active preset, and a menu of presets and settings files. */
 export function PresetPicker({
   activePresetId,
   onSelect,
   presets,
   onExportPreset,
   onImportPresetFile,
-  presetNotice,
 }: PresetPickerProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-
-  function handleImportClick() {
-    fileInputRef.current?.click()
-  }
+  const menuRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  // The pictures are made the first time the menu opens.
+  const [opened, setOpened] = useState(false)
+  const activePreset = presets.find(({ id }) => id === activePresetId)
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     // Clear the value so picking the same file again still fires onChange.
     event.target.value = ''
     if (file !== undefined) {
+      menuRef.current?.hidePopover()
       onImportPresetFile(file)
     }
   }
 
   return (
-    <section
-      aria-labelledby="presets-heading"
-      className="rounded-2xl border border-stone-800 bg-stone-900/70 p-5 shadow-lg shadow-black/20"
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 id="presets-heading" className="text-sm font-semibold text-stone-100">
-          Starter presets
-        </h2>
-        <p className="text-xs text-stone-500">Shapes only — keeps your seed and resolution.</p>
-      </div>
-
-      <div className="mt-4 grid gap-2 sm:grid-cols-2">
-        {presets.map((preset) => {
-          const active = preset.id === activePresetId
-
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => onSelect(preset)}
-              className={`group flex h-full flex-col items-start gap-1.5 rounded-xl border p-3 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
-                active
-                  ? 'border-emerald-400/70 bg-emerald-400/10 shadow-sm shadow-emerald-950/40'
-                  : 'border-stone-800 bg-stone-950/50 hover:border-stone-600 hover:bg-stone-900'
-              }`}
-            >
-              <span className="flex w-full items-center justify-between gap-2">
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="text-mute max-lg:sr-only">Preset</span>
+      <button
+        type="button"
+        popoverTarget="preset-menu"
+        className={`${PLAIN_BUTTON} max-md:w-full`}
+      >
+        <span className="truncate">{activePreset?.name ?? 'Custom'}</span>
+        <span
+          aria-hidden="true"
+          className="mb-1 h-[7px] w-[7px] shrink-0 rotate-45 border-r-2 border-b-2 border-ink"
+        />
+      </button>
+      <div
+        ref={menuRef}
+        id="preset-menu"
+        popover="auto"
+        aria-label="Presets"
+        onToggle={(event) => {
+          if (event.newState === 'open') setOpened(true)
+        }}
+        className="fixed top-14 left-3 m-0 max-h-[calc(100dvh-72px)] w-[min(660px,calc(100vw-24px))] overflow-auto rounded-md border border-edge bg-white p-4 text-ink shadow-xl max-md:top-[104px] max-md:max-h-[calc(100dvh-116px)] lg:left-[184px]"
+      >
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {presets.map((preset) => {
+            const active = preset.id === activePresetId
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={active}
+                title={preset.description}
+                onClick={() => {
+                  menuRef.current?.hidePopover()
+                  onSelect(preset)
+                }}
+                className="group text-left font-medium"
+              >
                 <span
-                  className={`text-sm font-semibold ${active ? 'text-emerald-200' : 'text-stone-200'}`}
-                >
-                  {preset.name}
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 shrink-0 rounded-full transition ${
-                    active ? 'bg-emerald-400' : 'bg-stone-700 group-hover:bg-stone-500'
+                  className={`mb-1.5 block aspect-4/3 overflow-hidden rounded bg-soft ${
+                    active
+                      ? 'outline-3 outline-ink'
+                      : 'outline-1 outline-line group-hover:outline-2 group-hover:outline-edge'
                   }`}
-                />
-              </span>
-              <span className="text-xs leading-5 text-stone-400">{preset.description}</span>
-            </button>
-          )
-        })}
-      </div>
-
-      <div className="mt-4 border-t border-stone-800 pt-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h3 className="text-xs font-semibold tracking-wide text-stone-300 uppercase">
-            Preset file
-          </h3>
-          <p className="text-[11px] text-stone-500">
-            Saves seed, resolution, shape, export flags &amp; preview settings.
-          </p>
+                >
+                  {opened && <PresetThumbnail preset={preset} />}
+                </span>
+                {preset.name}
+              </button>
+            )
+          })}
         </div>
-
-        <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={onExportPreset}
-            className="flex items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-800/80 px-3 py-2 text-sm font-medium text-stone-100 transition hover:border-stone-600 hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
-          >
-            <svg
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              className="h-4 w-4"
-              aria-hidden="true"
-            >
-              <path
-                d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M4 15.5h12"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            Export Preset JSON
+        <p className="mt-3 text-[15px] text-mute">Presets keep your seed and map size.</p>
+        <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-3.5">
+          <button type="button" onClick={onExportPreset} className={PLAIN_BUTTON}>
+            Save settings to file
           </button>
           <button
             type="button"
-            onClick={handleImportClick}
-            className="flex items-center justify-center gap-2 rounded-xl border border-stone-700 bg-stone-800/80 px-3 py-2 text-sm font-medium text-stone-100 transition hover:border-stone-600 hover:bg-stone-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+            onClick={() => fileInputRef.current?.click()}
+            className={PLAIN_BUTTON}
           >
-            <svg
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              className="h-4 w-4"
-              aria-hidden="true"
-            >
-              <path
-                d="M10 13V4m0 0L6.5 7.5M10 4l3.5 3.5M4 15.5h12"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            Import Preset JSON
+            Open settings file
           </button>
           <input
             ref={fileInputRef}
             type="file"
             accept=".json,application/json"
-            aria-label="Choose a Strata preset JSON file"
+            aria-label="Choose a Strata settings file"
             tabIndex={-1}
             className="sr-only"
             onChange={handleFileChange}
           />
         </div>
-
-        {presetNotice !== null && (
-          <p
-            role="status"
-            aria-live="polite"
-            className={`mt-2 text-xs leading-5 break-words ${NOTICE_TONE_CLASS[presetNotice.tone]}`}
-          >
-            {presetNotice.message}
-          </p>
-        )}
       </div>
-    </section>
+    </div>
   )
 }

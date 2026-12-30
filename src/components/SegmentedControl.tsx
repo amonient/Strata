@@ -1,8 +1,6 @@
 export interface SegmentedOption<T extends string | number> {
   value: T
   label: string
-  hint?: string
-  disabled?: boolean
 }
 
 export interface SegmentedControlProps<T extends string | number> {
@@ -22,34 +20,21 @@ export function SegmentedControl<T extends string | number>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className="grid auto-cols-fr grid-flow-col gap-1 rounded-xl border border-stone-800 bg-stone-950/60 p-1"
+      className="grid auto-cols-auto grid-flow-col overflow-hidden rounded border border-edge bg-white"
     >
       {options.map((option) => {
         const active = option.value === value
-
         return (
           <button
             key={option.value}
             type="button"
             aria-pressed={active}
-            disabled={option.disabled}
             onClick={() => onChange(option.value)}
-            className={`rounded-lg px-3 py-2 text-center transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 ${
-              active
-                ? 'bg-emerald-400 text-stone-950 shadow-sm'
-                : 'text-stone-300 hover:bg-stone-800/80 hover:text-stone-100'
+            className={`h-9 px-2.5 text-center font-medium not-first:border-l not-first:border-line focus-visible:-outline-offset-4 max-md:h-10 ${
+              active ? 'bg-ink text-white focus-visible:outline-white' : 'hover:bg-soft'
             }`}
           >
-            <span className="block text-sm font-medium">{option.label}</span>
-            {option.hint !== undefined && (
-              <span
-                className={`mt-0.5 block text-[11px] leading-4 ${
-                  active ? 'text-stone-900/70' : 'text-stone-500'
-                }`}
-              >
-                {option.hint}
-              </span>
-            )}
+            {option.label}
           </button>
         )
       })}

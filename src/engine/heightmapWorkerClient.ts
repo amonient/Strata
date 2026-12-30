@@ -34,6 +34,11 @@ export function generateGridPreviewInWorker(
   return runWorker({ id: 1, params, kind: 'grid' }, [], signal).then(({ heightmap }) => heightmap)
 }
 
+/** Make a small heightmap of a terrain, for the picture of a preset, in a worker. */
+export function generateThumbnailInWorker(params: TerrainParams): Promise<Heightmap> {
+  return runWorker({ id: 1, params, kind: 'thumbnail' }, []).then(({ heightmap }) => heightmap)
+}
+
 /**
  * Generate a heightmap on a dedicated Web Worker so the UI thread stays free.
  *

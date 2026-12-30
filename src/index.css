@@ -1,5 +1,124 @@
 @import "tailwindcss";
+@import "@fontsource/barlow/latin-400.css";
+@import "@fontsource/barlow/latin-500.css";
+@import "@fontsource/barlow/latin-600.css";
+
+/* Colors of printed ski maps. Green, blue and red are kept for ski runs. */
+@theme {
+  --font-sans: Barlow, "Segoe UI", sans-serif;
+  --color-ink: #14233c;
+  --color-ink-soft: #263a5b;
+  --color-mute: #526077;
+  --color-line: #d3d9e1;
+  --color-edge: #aeb8c5;
+  --color-soft: #eef1f4;
+  --color-warn: #8a4b00;
+  --color-bad: #b3161f;
+}
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+}
+
+@layer base {
+  body {
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+}
+
+/* Parts of native controls that utility classes cannot reach. */
+@layer components {
+  .slider {
+    --track: linear-gradient(90deg, var(--color-ink) var(--filled), #c3ccd7 var(--filled));
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 28px;
+    background: none;
+    cursor: pointer;
+  }
+
+  .slider::-webkit-slider-runnable-track {
+    height: 3px;
+    background: var(--track);
+  }
+
+  .slider::-moz-range-track {
+    height: 3px;
+    background: var(--track);
+  }
+
+  .slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: 20px;
+    margin-top: -8.5px;
+    border-radius: 3px;
+    background: var(--color-ink);
+    box-shadow: 0 0 0 2px #fff;
+  }
+
+  .slider::-moz-range-thumb {
+    width: 10px;
+    height: 20px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--color-ink);
+    box-shadow: 0 0 0 2px #fff;
+  }
+
+  .number {
+    appearance: textfield;
+  }
+
+  .number::-webkit-inner-spin-button {
+    display: none;
+  }
+
+  .switch {
+    appearance: none;
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: #75839a;
+    cursor: pointer;
+  }
+
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    transition: left 0.12s;
+  }
+
+  .switch:checked {
+    background: var(--color-ink);
+  }
+
+  .switch:checked::after {
+    left: 21px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .switch::after {
+      transition: none;
+    }
+  }
 }

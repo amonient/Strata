@@ -1,15 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { ExportPanel } from './components/ExportPanel.tsx'
 import type { GenerationStatus } from './components/ExportPanel.tsx'
 import { ForestControls } from './components/ForestControls.tsx'
-import { OutputControls } from './components/OutputControls.tsx'
+import { MapSizeControls } from './components/MapSizeControls.tsx'
 import { PresetPicker } from './components/PresetPicker.tsx'
-import type { PresetFileNotice } from './components/PresetPicker.tsx'
 import { PreviewPanel } from './components/PreviewPanel.tsx'
 import type { PreviewKind } from './components/PreviewPanel.tsx'
-import { ShapingControls } from './components/ShapingControls.tsx'
+import { LINK_BUTTON, MAIN_BUTTON, PLAIN_BUTTON } from './components/settings.tsx'
+import { SettingsNav } from './components/SettingsNav.tsx'
+import type { SettingsGroupId } from './components/SettingsNav.tsx'
+import {
+  CliffControls,
+  CoastControls,
+  EdgeControls,
+  ErosionControls,
+  MountainControls,
+} from './components/ShapingControls.tsx'
+import { SkiSlopesControls } from './components/SkiSlopesControls.tsx'
 import { TileGrid } from './components/TileGrid.tsx'
-import { UnityImportReference } from './components/UnityImportReference.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
 import { downloadSkiData, hasSkiData } from './engine/exportSkiData.ts'
 import { DEFAULT_FOREST, measureForestGround, placeForests } from './engine/forests.ts'
@@ -21,8 +30,9 @@ import {
 import { CENTRE_TILE, isCentreTile } from './engine/tiles.ts'
 import type { SkiProgress } from './engine/workerProtocol.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
-import { DEFAULT_WORLD_HEIGHT, getMapSize } from './engine/worldScale.ts'
-import { DEFAULT_TERRAIN_HEIGHT_SCALE } from './engine/renderPreview3d.ts'
+import { DEFAULT_WORLD_HEIGHT, getMapSizeMeters } from './engine/worldScale.ts'
+import { MAX_TERRAIN_HEIGHT_SCALE, MIN_TERRAIN_HEIGHT_SCALE } from './engine/renderPreview3d.ts'
+import { formatDuration, formatMapSize, formatMeters } from './format.ts'
 import { downloadPresetJson, parsePresetJson } from './presetFile.ts'
 import type { PresetFileState } from './presetFile.ts'
 import {
@@ -37,6 +47,7 @@ import {
   TERRAIN_PRESETS,
 } from './presets.ts'
 import type { ExportSettings, ShapingParams, TerrainPreset } from './presets.ts'
+import { summarizeSkiRuns } from './skiSummary.ts'
 import type {
   ByteOrder,
   Heightmap,
@@ -47,6 +58,67 @@ import type {
   TerrainParams,
   TerrainTile,
 } from './types/terrain.ts'
+
+interface PresetFileNotice {
+  tone: 'success' | 'warning' | 'error'
+  message: string
+}
+
+const NOTICE_COLOR: Record<PresetFileNotice['tone'], string> = {
+  success: '',
+  warning: 'text-warn',
+  error: 'text-bad',
+}
+
+/** What "Reset" puts back in each group: everything but manual hubs. */
+const GROUP_KEYS: Partial<Record<SettingsGroupId, readonly (keyof ShapingParams)[]>> = {
+  mountains: [
+    'mountainSize',
+    'scale',
+    'ridgeSharpness',
+    'valleyFloor',
+    'octaves',
+    'warpStrength',
+    'warpScale',
+  ],
+  cliffs: [
+    'cliffSteepness',
+    'breakOffStrength',
+    'breakOffScale',
+    'terraceEnabled',
+    'terraceSteps',
+    'terraceStrength',
+  ],
+  coast: [
+    'islandMode',
+    'islandRadius',
+    'coastDetail',
+    'coastJaggedness',
+    'coastalShelfWidth',
+    'islandBorderHeight',
+    'islandFalloff',
+    'islandNoiseWarp',
+  ],
+  erosion: ['erosionIterations', 'erosionStrength', 'erosionTalus'],
+  edges: ['edgeFlatten'],
+  ski: [
+    'skiSlopesEnabled',
+    'skiHubMode',
+    'skiEasyRuns',
+    'skiIntermediateRuns',
+    'skiHardRuns',
+    'skiRunWidth',
+    'skiMinTurnRadius',
+    'skiMinGap',
+    'skiMaxSideTilt',
+    'skiMaxCutFill',
+    'skiMaxStep',
+    'skiSteepStep',
+    'skiNarrowRuns',
+    'softenMountains',
+    'skiShowOverlay',
+  ],
+}
 
 /** Wait briefly after the last slider/input change before spawning a worker. */
 const GENERATION_DEBOUNCE_MS = 120
@@ -107,6 +179,10 @@ export default function App() {
   const [seedInput, setSeedInput] = useState(DEFAULT_SEED_INPUT)
   const [tile, setTile] = useState<TerrainTile>(CENTRE_TILE)
   const [shaping, setShaping] = useState<ShapingParams>(() => ({ ...DEFAULT_SHAPING }))
+  // The preset or settings file that Reset goes back to.
+  const [startShaping, setStartShaping] = useState<Readonly<ShapingParams>>(DEFAULT_SHAPING)
+  const [group, setGroup] = useState<SettingsGroupId>('mountains')
+  const [exportOpen, setExportOpen] = useState(false)
   const [forestSettings, setForestSettings] = useState<ForestSettings>(() => ({
     ...DEFAULT_FOREST,
   }))
@@ -114,8 +190,7 @@ export default function App() {
     ...DEFAULT_EXPORT_SETTINGS,
   }))
   const [previewMode, setPreviewMode] = useState<PreviewMode>('hillshade')
-  const [previewKind, setPreviewKind] = useState<PreviewKind>('2d')
-  const [terrainHeightScale, setTerrainHeightScale] = useState(DEFAULT_TERRAIN_HEIGHT_SCALE)
+  const [previewKind, setPreviewKind] = useState<PreviewKind>('3d')
 
   const [status, setStatus] = useState<GenerationStatus>('idle')
   const [gridPreview, setGridPreview] = useState<Heightmap | null>(null)
@@ -153,7 +228,7 @@ export default function App() {
     [shaping, resolution, resolvedSeed, exportSettings, tile],
   )
 
-  const mapSize = getMapSize(resolution)
+  const mapSize = getMapSizeMeters(resolution)
   const activePresetId = useMemo(() => findMatchingPresetId(shaping), [shaping])
   const isCentre = isCentreTile(tile)
   const activeHubPlacementMode =
@@ -164,6 +239,25 @@ export default function App() {
     result === null || result.softened || result.heightmap.skiSlopes !== undefined
       ? (result?.worldHeight ?? shaping.worldHeight)
       : shaping.worldHeight
+  // The 3D view shows true proportions, as far as the renderer allows.
+  const terrainHeightScale = Math.min(
+    MAX_TERRAIN_HEIGHT_SCALE,
+    Math.max(
+      MIN_TERRAIN_HEIGHT_SCALE,
+      resultWorldHeight / getMapSizeMeters(result?.heightmap.width ?? resolution),
+    ),
+  )
+  const skiSummary = useMemo(
+    () =>
+      result?.heightmap.skiSlopes === undefined
+        ? null
+        : summarizeSkiRuns(
+            result.heightmap.skiSlopes,
+            getMapSizeMeters(result.heightmap.width),
+            result.softened,
+          ),
+    [result],
+  )
   const forestGround = useMemo(
     () =>
       result === null || !forestSettings.enabled
@@ -268,7 +362,41 @@ export default function App() {
     }
   }
 
+  function updateShaping(patch: Partial<ShapingParams>) {
+    handleShapingChange({ ...shaping, ...patch })
+  }
+
+  function handleSelectGroup(next: SettingsGroupId) {
+    setGroup(next)
+    setExportOpen(false)
+    if (next !== 'ski') setHubPlacementMode(null)
+  }
+
+  /** The Reset button of a group, while it differs from where it started. */
+  function resetButton(id: SettingsGroupId): ReactNode {
+    const keys = GROUP_KEYS[id] ?? []
+    if (keys.every((key) => shaping[key] === startShaping[key])) return null
+    const reset = () =>
+      updateShaping(Object.fromEntries(keys.map((key) => [key, startShaping[key]])))
+    return (
+      <button type="button" onClick={reset} className={LINK_BUTTON}>
+        Reset
+      </button>
+    )
+  }
+
+  function resetForestButton(): ReactNode {
+    const start: ForestSettings = { ...DEFAULT_FOREST, enabled: forestSettings.enabled }
+    if (JSON.stringify(start) === JSON.stringify(forestSettings)) return null
+    return (
+      <button type="button" onClick={() => handleForestChange(start)} className={LINK_BUTTON}>
+        Reset
+      </button>
+    )
+  }
+
   function handleSelectPreset(preset: TerrainPreset) {
+    setStartShaping(preset.shaping)
     setShaping({
       ...preset.shaping,
       skiManualHubs: preset.shaping.skiManualHubs.map((hub) => ({ ...hub })),
@@ -364,7 +492,7 @@ export default function App() {
     } catch (error) {
       setPresetNotice({
         tone: 'error',
-        message: `Preset export failed: ${error instanceof Error ? error.message : String(error)}`,
+        message: `Could not save the settings: ${error instanceof Error ? error.message : String(error)}`,
       })
     }
   }
@@ -377,28 +505,28 @@ export default function App() {
       setSeedInput(state.seedInput)
       setTile(state.tile)
       setShaping(state.shaping)
+      setStartShaping(state.shaping)
       setForestSettings(state.forest)
       setExportSettings(state.exportSettings)
       setPreviewKind(state.preview.kind)
       setPreviewMode(state.preview.mode)
-      setTerrainHeightScale(state.preview.terrainHeightScale)
       setHubPlacementMode(null)
       setExportNotice(null)
 
       if (issues.length === 0) {
-        setPresetNotice({ tone: 'success', message: `Imported ${file.name}` })
+        setPresetNotice({ tone: 'success', message: `Opened ${file.name}` })
       } else {
         const shown = issues.slice(0, 3).join(', ')
         const extra = issues.length > 3 ? ` +${issues.length - 3} more` : ''
         setPresetNotice({
           tone: 'warning',
-          message: `Imported ${file.name} · defaults used for ${shown}${extra}`,
+          message: `Opened ${file.name}. Used defaults for ${shown}${extra}`,
         })
       }
     } catch (error) {
       setPresetNotice({
         tone: 'error',
-        message: `Preset import failed: ${error instanceof Error ? error.message : String(error)}`,
+        message: `Could not open the file: ${error instanceof Error ? error.message : String(error)}`,
       })
     }
   }
@@ -438,7 +566,7 @@ export default function App() {
       setExportNotice(`Saved ${fileName}`)
     } catch (error) {
       setExportNotice(
-        `Export failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Could not save the terrain: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
   }
@@ -459,143 +587,210 @@ export default function App() {
       setExportNotice(`Saved ${fileName}`)
     } catch (error) {
       setExportNotice(
-        `Ski and forest data export failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Could not save the ski and forest data: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
   }
 
+  function renderSettings(): ReactNode {
+    if (exportOpen) {
+      return (
+        <ExportPanel
+          status={status}
+          byteOrder={exportSettings.byteOrder}
+          flipY={exportSettings.flipY}
+          onByteOrderChange={handleByteOrderChange}
+          onFlipYChange={handleFlipYChange}
+          onExport={handleExport}
+          hasSkiData={hasSkiData(result?.heightmap, forest)}
+          onExportSkiData={handleExportSkiData}
+          resolution={resolution}
+          mapSize={mapSize}
+          worldHeight={shaping.worldHeight}
+          seed={resolvedSeed}
+          tile={tile}
+          exportNotice={exportNotice}
+          onClose={() => setExportOpen(false)}
+        />
+      )
+    }
+    const common = { shaping, update: updateShaping, action: resetButton(group) }
+    switch (group) {
+      case 'size':
+        return (
+          <MapSizeControls
+            resolution={resolution}
+            onResolutionChange={setResolution}
+            shaping={shaping}
+            update={updateShaping}
+          />
+        )
+      case 'mountains':
+        return <MountainControls {...common} />
+      case 'cliffs':
+        return <CliffControls {...common} />
+      case 'coast':
+        return <CoastControls {...common} />
+      case 'erosion':
+        return <ErosionControls {...common} />
+      case 'edges':
+        return <EdgeControls {...common} />
+      case 'ski':
+        return (
+          <SkiSlopesControls
+            {...common}
+            isCentre={isCentre}
+            summary={status === 'ready' ? skiSummary : null}
+            hubPlacementMode={activeHubPlacementMode}
+            onHubPlacementModeChange={handleHubPlacementModeChange}
+            onUndoManualHub={handleUndoManualHub}
+            onClearManualHubs={handleClearManualHubs}
+          />
+        )
+      case 'forest':
+        return (
+          <ForestControls
+            settings={forestSettings}
+            onChange={handleForestChange}
+            worldHeight={shaping.worldHeight}
+            action={resetForestButton()}
+          />
+        )
+    }
+  }
+
   return (
-    <div className="min-h-screen bg-stone-950 text-stone-100 selection:bg-emerald-400/30 selection:text-emerald-50">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(60rem_32rem_at_110%_-10%,rgba(52,211,153,0.10),transparent_60%),radial-gradient(45rem_28rem_at_-10%_0%,rgba(120,113,108,0.16),transparent_55%)]"
+    <div className="grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_42dvh_auto_minmax(0,1fr)] bg-white font-sans text-base leading-[1.4] text-ink [grid-template-areas:'top'_'view'_'nav'_'panel'] md:grid-cols-[148px_minmax(0,1fr)_292px] md:grid-rows-[60px_minmax(0,1fr)_auto] md:[grid-template-areas:'top_top_top'_'nav_view_panel'_'foot_foot_foot'] lg:grid-cols-[184px_minmax(0,1fr)_316px]">
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-line px-3 py-2 [grid-area:top] md:flex md:gap-4 md:border-b md:px-4 md:py-0">
+        <h1 className="flex items-center gap-2 text-[23px] leading-none font-semibold max-md:-order-2 lg:w-[152px]">
+          <svg viewBox="0 0 27 22" className="h-[22px] w-[27px]" aria-hidden="true">
+            <path d="M0 22 11 2l6 10 3-5 7 15z" className="fill-ink" />
+            <path d="M11 4 7.7 10l2.3-.8 2.3 2 2-2z" className="fill-white" />
+          </svg>
+          Strata
+        </h1>
+        <PresetPicker
+          presets={TERRAIN_PRESETS}
+          activePresetId={activePresetId}
+          onSelect={handleSelectPreset}
+          onExportPreset={handleExportPreset}
+          onImportPresetFile={handleImportPresetFile}
+        />
+        <div className="flex items-center gap-2">
+          <label htmlFor="seed-input" className="text-mute max-lg:sr-only">
+            Seed
+          </label>
+          <input
+            id="seed-input"
+            type="text"
+            value={seedInput}
+            onChange={(event) => setSeedInput(event.target.value)}
+            title="Numbers or text. The same seed and settings always give the same terrain."
+            spellCheck={false}
+            autoComplete="off"
+            className="h-[38px] w-20 rounded border border-edge px-3 font-medium md:w-28"
+          />
+          <button type="button" onClick={handleRandomizeSeed} className={PLAIN_BUTTON}>
+            Shuffle
+          </button>
+        </div>
+        <button
+          type="button"
+          aria-pressed={exportOpen}
+          onClick={() => {
+            setExportOpen(true)
+            setHubPlacementMode(null)
+          }}
+          className={`px-4! justify-self-end max-md:-order-1 md:ml-auto ${MAIN_BUTTON}`}
+        >
+          Export
+        </button>
+      </header>
+
+      <SettingsNav
+        current={exportOpen ? null : group}
+        onSelect={handleSelectGroup}
+        inUse={{
+          coast: shaping.islandMode,
+          erosion: shaping.erosionIterations > 0,
+          ski: shaping.skiSlopesEnabled,
+          forest: forestSettings.enabled,
+        }}
       />
 
-      <main className="relative mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.24em] text-emerald-400 uppercase">
-              <span
-                aria-hidden="true"
-                className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.9)]"
-              />
-              Strata
+      <PreviewPanel
+        heightmap={result?.heightmap ?? null}
+        mode={previewMode}
+        onModeChange={setPreviewMode}
+        previewKind={previewKind}
+        onPreviewKindChange={(kind) => {
+          setPreviewKind(kind)
+          if (kind === '3d') setHubPlacementMode(null)
+        }}
+        terrainHeightScale={terrainHeightScale}
+        generating={status === 'generating' || status === 'idle'}
+        skiProgress={skiProgress}
+        skiSummary={skiSummary}
+        onShowSkiSettings={() => handleSelectGroup('ski')}
+        showSkiOverlay={showSkiOverlay}
+        forest={forest}
+        hubPlacementMode={activeHubPlacementMode}
+        onPlaceHub={handlePlaceManualHub}
+      >
+        <TileGrid
+          tile={tile}
+          onTileChange={handleTileChange}
+          preview={gridPreview}
+          updating={gridStatus === 'updating'}
+          failed={gridStatus === 'error'}
+        />
+      </PreviewPanel>
+
+      <aside
+        key={exportOpen ? 'export' : group}
+        aria-label="Settings"
+        className="overflow-y-auto border-line px-[18px] pt-4 pb-7 [grid-area:panel] md:border-l"
+      >
+        {status === 'error' && (
+          <p role="alert" className="mb-3 rounded bg-soft px-3 py-2.5 text-[15px] text-bad">
+            This terrain could not be made: {errorMessage ?? 'unknown error'}
+          </p>
+        )}
+        {presetNotice !== null && (
+          <div
+            role="status"
+            className="mb-3 flex items-start justify-between gap-3 rounded bg-soft px-3 py-2 text-[15px]"
+          >
+            <p className={`py-1 break-words ${NOTICE_COLOR[presetNotice.tone]}`}>
+              {presetNotice.message}
             </p>
-            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">
-              Mountain heightmap generator for Unity
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-sm leading-6 text-stone-400">
-              Dial in stylized ridges, preview them live, and export a Unity-ready 16-bit RAW
-              heightmap.
-            </p>
+            <button type="button" onClick={() => setPresetNotice(null)} className={LINK_BUTTON}>
+              Hide
+            </button>
           </div>
+        )}
+        {renderSettings()}
+      </aside>
 
-          <div className="hidden items-center gap-2 rounded-full border border-stone-800 bg-stone-900/70 px-3 py-1.5 text-[11px] text-stone-400 sm:flex">
-            <span className="font-mono text-emerald-300">16-bit</span>
-            <span aria-hidden="true">·</span>
-            <span>Headerless RAW</span>
-            <span aria-hidden="true">·</span>
-            <span>Local only</span>
-          </div>
-        </header>
-
-        <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
-          <div className="space-y-5 lg:order-1">
-            <PresetPicker
-              presets={TERRAIN_PRESETS}
-              activePresetId={activePresetId}
-              onSelect={handleSelectPreset}
-              onExportPreset={handleExportPreset}
-              onImportPresetFile={handleImportPresetFile}
-              presetNotice={presetNotice}
-            />
-            <OutputControls
-              resolution={resolution}
-              onResolutionChange={setResolution}
-              worldHeight={shaping.worldHeight}
-              onWorldHeightChange={(worldHeight) =>
-                setShaping((current) => ({ ...current, worldHeight }))
-              }
-              lowestSummit={shaping.lowestSummit}
-              onLowestSummitChange={(lowestSummit) =>
-                setShaping((current) => ({ ...current, lowestSummit }))
-              }
-              hasSummits={shaping.mountainSize > 0}
-              seedInput={seedInput}
-              onSeedInputChange={setSeedInput}
-              onRandomizeSeed={handleRandomizeSeed}
-            />
-            <TileGrid
-              tile={tile}
-              onTileChange={handleTileChange}
-              preview={gridPreview}
-              updating={gridStatus === 'updating'}
-              failed={gridStatus === 'error'}
-            />
-            <ShapingControls
-              shaping={shaping}
-              isCentre={isCentre}
-              onChange={handleShapingChange}
-              hubPlacementMode={activeHubPlacementMode}
-              onHubPlacementModeChange={handleHubPlacementModeChange}
-              onUndoManualHub={handleUndoManualHub}
-              onClearManualHubs={handleClearManualHubs}
-            />
-            <ForestControls
-              settings={forestSettings}
-              onChange={handleForestChange}
-              worldHeight={shaping.worldHeight}
-            />
-            <ExportPanel
-              status={status}
-              generationMs={result?.generationMs ?? null}
-              errorMessage={errorMessage}
-              byteOrder={exportSettings.byteOrder}
-              flipY={exportSettings.flipY}
-              onByteOrderChange={handleByteOrderChange}
-              onFlipYChange={handleFlipYChange}
-              onExport={handleExport}
-              hasSkiData={hasSkiData(result?.heightmap, forest)}
-              onExportSkiData={handleExportSkiData}
-              width={resolution}
-              height={resolution}
-              seed={result?.seed ?? resolvedSeed}
-              tile={result?.tile ?? tile}
-              exportNotice={exportNotice}
-            />
-            <UnityImportReference
-              width={resolution}
-              height={resolution}
-              mapWidth={mapSize.width}
-              mapDepth={mapSize.depth}
-              worldHeight={shaping.worldHeight}
-              tile={tile}
-              byteOrder={exportSettings.byteOrder}
-              flipY={exportSettings.flipY}
-            />
-          </div>
-
-          <div className="order-first lg:sticky lg:top-6 lg:order-2">
-            <PreviewPanel
-              heightmap={result?.heightmap ?? null}
-              mode={previewMode}
-              onModeChange={setPreviewMode}
-              previewKind={previewKind}
-              onPreviewKindChange={setPreviewKind}
-              terrainHeightScale={terrainHeightScale}
-              onTerrainHeightScaleChange={setTerrainHeightScale}
-              generating={status === 'generating' || status === 'idle'}
-              skiProgress={skiProgress}
-              mapSize={result === null ? mapSize.width : getMapSize(result.heightmap.width).width}
-              mountainsSoftened={result?.softened ?? false}
-              showSkiOverlay={showSkiOverlay}
-              forest={forest}
-              hubPlacementMode={activeHubPlacementMode}
-              onPlaceHub={handlePlaceManualHub}
-            />
-          </div>
-        </div>
-      </main>
+      <footer className="flex min-h-[34px] items-center gap-6 border-t border-line px-4 text-[15px] whitespace-nowrap text-mute [grid-area:foot] max-md:hidden">
+        <span>
+          <b className="font-medium text-ink">
+            {resolution} × {resolution}
+          </b>{' '}
+          samples
+        </span>
+        <span data-testid="map-size-readout">
+          <b className="font-medium text-ink">{formatMapSize(mapSize)}</b> across,{' '}
+          <b className="font-medium text-ink">{formatMeters(shaping.worldHeight)}</b> high
+        </span>
+        <span className="ml-auto">
+          {status === 'ready'
+            ? `Ready in ${formatDuration(result?.generationMs ?? 0)}`
+            : status === 'error'
+              ? 'Not made'
+              : 'Working'}
+        </span>
+      </footer>
     </div>
   )
 }

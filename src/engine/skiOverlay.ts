@@ -5,16 +5,18 @@ export interface SkiOverlayRenderOptions {
   width?: number
   /** Backing-store height in pixels. Defaults to `canvas.height`. */
   height?: number
+  /** Size of lines and markers; raise it for canvases with more pixels. Default 1. */
+  scale?: number
 }
 
 export const SKI_OVERLAY_COLORS = {
-  easy: '#34d399',
-  intermediate: '#60a5fa',
-  hard: '#f87171',
-  topHub: '#fbbf24',
-  bottomHub: '#22d3ee',
-  outline: 'rgba(12, 10, 9, 0.9)',
-  manualRing: '#ffffff',
+  easy: '#0f8f45',
+  intermediate: '#1c5fd0',
+  hard: '#d3202c',
+  topHub: '#14233c',
+  bottomHub: '#44546e',
+  outline: 'rgba(255, 255, 255, 0.95)',
+  manualRing: '#e58a00',
 } as const
 
 export const SKI_RUN_LINE_WIDTH = 2.6
@@ -116,8 +118,8 @@ function drawHub(
  * Draw generated ski runs and lift hubs on top of an existing 2D preview canvas.
  *
  * Pure canvas 2D drawing after the preview pixels have been painted. Runs are
- * color-coded by difficulty, top hubs are amber triangles, bottom hubs are
- * cyan circles, and manual hubs carry a white ring.
+ * color-coded by difficulty, top hubs are navy triangles, bottom hubs are
+ * slate circles, and manual hubs carry an orange ring.
  */
 export function renderSkiOverlay(
   canvas: HTMLCanvasElement,
@@ -139,7 +141,7 @@ export function renderSkiOverlay(
   context.lineCap = 'round'
   context.lineJoin = 'round'
 
-  const scale = getSkiOverlayScale(skiSlopes.runs.length)
+  const scale = getSkiOverlayScale(skiSlopes.runs.length) * (options.scale ?? 1)
   for (const run of skiSlopes.runs) {
     if (run.points.length < 2) {
       continue

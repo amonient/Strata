@@ -6,8 +6,8 @@ import type { SampledArea } from './sampling.ts'
 export interface GenerateHeightmapRequest {
   id: number
   params: TerrainParams
-  /** `grid` makes the small preview of all neighbours instead of one terrain. */
-  kind: 'terrain' | 'grid'
+  /** `grid` makes the small preview of all neighbours, `thumbnail` a small one of the terrain. */
+  kind: 'terrain' | 'grid' | 'thumbnail'
   /** Record of the centre map from an earlier response with the same settings. */
   centre?: CentreRecord
   /** Raw heights that helpers have made already. */

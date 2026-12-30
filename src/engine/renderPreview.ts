@@ -12,6 +12,11 @@ import type { Heightmap } from '../types/terrain.ts'
 
 export type PreviewMode = 'hillshade' | 'grayscale'
 
+/** Snow palette: shadow color, and the grays that become it and white. */
+const SNOW_SHADOW = [72, 94, 130] as const
+const SNOW_DARKEST = 45
+const SNOW_LIGHTEST = 248
+
 export interface PreviewShadingOptions {
   /** `"hillshade"` (default) lights the terrain; `"grayscale"` maps height directly to gray. */
   mode?: PreviewMode
@@ -30,6 +35,9 @@ export interface PreviewShadingOptions {
 
   /** Gray level (0..1) shown where direct light is fully blocked. Default 0.2. Hillshade only. */
   ambient?: number
+
+  /** `"gray"` (default) or `"snow"`: white light and blue shadows. Hillshade only. */
+  palette?: 'gray' | 'snow'
 }
 
 export interface PreviewCanvasOptions extends PreviewShadingOptions {
@@ -331,6 +339,7 @@ export function renderPreviewPixels(
   const slopeScaleX = (width - 1) * shading.exaggeration
   const slopeScaleY = (height - 1) * shading.exaggeration
   const diffuseRange = 1 - shading.ambient
+  const snow = options.palette === 'snow'
   let pixel = 0
 
   for (let y = 0; y < height; y++) {
@@ -365,9 +374,16 @@ export function renderPreviewPixels(
       const shade = clamp(shading.ambient + diffuseRange * lambert, 0, 1)
       const gray = Math.round(shade * 255)
 
-      pixels[pixel] = gray
-      pixels[pixel + 1] = gray
-      pixels[pixel + 2] = gray
+      if (snow) {
+        const light = clamp((gray - SNOW_DARKEST) / (SNOW_LIGHTEST - SNOW_DARKEST), 0, 1)
+        for (let channel = 0; channel < 3; channel++) {
+          pixels[pixel + channel] = SNOW_SHADOW[channel] + (255 - SNOW_SHADOW[channel]) * light
+        }
+      } else {
+        pixels[pixel] = gray
+        pixels[pixel + 1] = gray
+        pixels[pixel + 2] = gray
+      }
       pixels[pixel + 3] = 255
       pixel += 4
     }

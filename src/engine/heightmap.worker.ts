@@ -1,5 +1,5 @@
 import { generateTerrain } from './generateHeightmap.ts'
-import { generateGridPreview } from './tilePreview.ts'
+import { generateGridPreview, generateThumbnail } from './tilePreview.ts'
 import type {
   GenerateHeightmapRequest,
   GenerateHeightmapResponse,
@@ -19,15 +19,17 @@ workerScope.onmessage = (event) => {
     const { heightmap, ...rest } =
       kind === 'grid'
         ? { heightmap: generateGridPreview(params) }
-        : generateTerrain(params, {
-            centre,
-            samples,
-            withoutRuns,
-            keepWithoutRuns: withoutRuns === undefined,
-            onSkiProgress: (done, total) => {
-              workerScope.postMessage({ id, progress: { done, total } })
-            },
-          })
+        : kind === 'thumbnail'
+          ? { heightmap: generateThumbnail(params) }
+          : generateTerrain(params, {
+              centre,
+              samples,
+              withoutRuns,
+              keepWithoutRuns: withoutRuns === undefined,
+              onSkiProgress: (done, total) => {
+                workerScope.postMessage({ id, progress: { done, total } })
+              },
+            })
     const response: GenerateHeightmapResponse = { id, ok: true, heightmap, ...rest }
 
     // Transfer the buffers instead of copying ~67 MB each at 4097x4097.
