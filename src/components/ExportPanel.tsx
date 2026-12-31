@@ -4,6 +4,8 @@ import { createSurfaceFileName, getSurfaceFileSize } from '../engine/exportSurfa
 import { getTilePosition } from '../engine/tiles.ts'
 import { formatFileSize, groupThousands } from '../format.ts'
 import type { ByteOrder, Seed, TerrainTile } from '../types/terrain.ts'
+import type { SaveSeveral as SaveSeveralState } from '../useSaveSeveral.ts'
+import { SaveSeveral } from './SaveSeveral.tsx'
 import { SegmentedControl } from './SegmentedControl.tsx'
 import type { SegmentedOption } from './SegmentedControl.tsx'
 import { LINK_BUTTON, MAIN_BUTTON, MoreSettings, PLAIN_BUTTON, SettingsGroup, Switch } from './settings.tsx'
@@ -35,6 +37,7 @@ export interface ExportPanelProps {
   seed: Seed
   tile: TerrainTile
   exportNotice: string | null
+  saveSeveral: SaveSeveralState
   onClose: () => void
 }
 
@@ -60,6 +63,7 @@ export function ExportPanel({
   seed,
   tile,
   exportNotice,
+  saveSeveral,
   onClose,
 }: ExportPanelProps) {
   const ready = status === 'ready'
@@ -127,6 +131,13 @@ export function ExportPanel({
       <p aria-live="polite" className="mt-2 font-medium break-all empty:hidden">
         {exportNotice}
       </p>
+
+      <SaveSeveral
+        save={saveSeveral}
+        tile={tile}
+        resolution={resolution}
+        hasTextures={hasTextures}
+      />
 
       <h3 className="mt-3 py-1.5 font-semibold">Enter these in Unity</h3>
       <dl className="border-t border-line">

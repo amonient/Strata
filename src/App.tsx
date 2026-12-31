@@ -59,6 +59,7 @@ import {
 } from './presets.ts'
 import type { ExportSettings, ShapingParams, TerrainPreset } from './presets.ts'
 import { summarizeSkiRuns } from './skiSummary.ts'
+import { useSaveSeveral } from './useSaveSeveral.ts'
 import type {
   ByteOrder,
   Heightmap,
@@ -227,6 +228,8 @@ export default function App() {
   const [exportNotice, setExportNotice] = useState<string | null>(null)
   const [presetNotice, setPresetNotice] = useState<PresetFileNotice | null>(null)
   const [hubPlacementMode, setHubPlacementMode] = useState<SkiHubKind | null>(null)
+
+  const saveSeveral = useSaveSeveral(capturePresetState)
 
   const resolvedSeed = useMemo(() => parseSeedInput(seedInput), [seedInput])
 
@@ -705,6 +708,7 @@ export default function App() {
           seed={resolvedSeed}
           tile={tile}
           exportNotice={exportNotice}
+          saveSeveral={saveSeveral}
           onClose={() => setExportOpen(false)}
         />
       )
