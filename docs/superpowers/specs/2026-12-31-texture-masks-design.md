@@ -57,7 +57,7 @@ A **Strata Textures** component: drop in the file, choose a Terrain Layer for ea
 
 - About 8 m per point on a 16 km map, so piste edges look softer there.
 - Snow lines meet across neighbouring terrains. Rock and scree can be slightly off at a border, because each terrain only knows the slope on its own side.
-- The Unity script cannot be tested in this repository and has to be tried in a Unity project.
+- The Unity script has no test in this repository. It was checked by hand in Unity 6000.5.
 
 ## Approaches
 
