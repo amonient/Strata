@@ -1,7 +1,5 @@
 <p align="center">
-  <source media="(prefers-color-scheme: dark)" srcset="Strata_Light.png" width="260"> 
-  <source media="(prefers-color-scheme: light)" srcset="Strata_Dark.png" width="260">
-  <img alt="Strata Logo" src="Strata_Light.png" width="260">
+  <img alt="Strata Logo" src="Strata_Uni.png" width="260">
 </p>
 
 <h1 align="center">Strata</h1>
@@ -15,6 +13,8 @@
   Built with Vite, React, TypeScript, and Tailwind CSS. The app includes a deterministic terrain generator, Unity RAW export, live 2D and 3D previews, ski slopes, and Web Worker generation.
 </p>
 
+# Test it out free here - no setup required 
+<strong>[amonient.github.io/Strata/](https://amonient.github.io/Strata/)</strong>
 # Screenshots
 
 <picture>
