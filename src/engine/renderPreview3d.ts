@@ -7,6 +7,8 @@ import {
 import type { WaterCover } from './waterOverlay.ts'
 import type { ForestMap } from './forests.ts'
 import { resampleHeightmap } from './renderPreview.ts'
+import { paintSurface } from './surfaceOverlay.ts'
+import type { SurfacePaint } from './surfaceOverlay.ts'
 
 /**
  * Lightweight pure Canvas 2D 3D preview for heightmaps.
@@ -752,12 +754,17 @@ function reduceCover(data: Float32Array, columns: number, most: number) {
 }
 
 /**
- * Color the drawn terrain where there is forest or water. The depth buffer
+ * Color the drawn terrain by its surfaces, then by forest and water. The depth buffer
  * tells which place on the map every pixel shows, so patches keep their real
  * outline instead of following the coarse triangles.
  */
-function tintTerrain(target: RenderTarget, camera: Camera, tints: readonly Terrain3DTint[]): void {
-  if (tints.length === 0) return
+function tintTerrain(
+  target: RenderTarget,
+  camera: Camera,
+  tints: readonly Terrain3DTint[],
+  paint: SurfacePaint | null,
+): void {
+  if (tints.length === 0 && paint === null) return
   const { width, height, pixels, depth } = target
   const bytes = new Uint8Array(pixels.buffer)
   for (let y = 0; y < height; y++) {
@@ -771,6 +778,7 @@ function tintTerrain(target: RenderTarget, camera: Camera, tints: readonly Terra
       const right = (x + 0.5 - width * 0.5) / camera.focal
       const mapX = camera.x + (rowX + camera.rightX * right) / inverseDepth + 0.5
       const mapY = camera.z + (rowZ + camera.rightZ * right) / inverseDepth + 0.5
+      if (paint !== null) paintSurface(bytes, index * 4, paint, mapX, mapY)
       for (let i = 0; i < tints.length; i++) {
         const tint = tints[i]
         const opacity = coverAt(tint, mapX, mapY) * tint.opacity
@@ -852,6 +860,7 @@ function renderTerrain3DInto(
   mesh: Terrain3DMesh,
   view: Terrain3DView,
   tints: readonly Terrain3DTint[],
+  paint: SurfacePaint | null,
 ): Terrain3DProjector {
   const { width, height, pixels, depth } = target
   const resolvedView = normalizeTerrain3DView(view)
@@ -970,7 +979,7 @@ function renderTerrain3DInto(
     }
   }
 
-  tintTerrain(target, camera, tints)
+  tintTerrain(target, camera, tints, paint)
   return createProjector(target, mesh, camera)
 }
 
@@ -985,6 +994,8 @@ export interface Terrain3DCanvasOptions {
   height?: number
   /** Forests and water to color on the terrain, in this order. */
   tints?: readonly Terrain3DTint[]
+  /** Colors of the ground, below the tints. */
+  paint?: SurfacePaint | null
 }
 
 export interface Terrain3DPixels {
@@ -1010,17 +1021,18 @@ export function renderTerrain3DPixels(
   return renderTerrain3DFrame(mesh, view, width, height).pixels
 }
 
-/** Like `renderTerrain3DPixels`, with forests, water and the way to place points on the frame. */
+/** Like `renderTerrain3DPixels`, with surfaces, forests, water and the way to place points on the frame. */
 export function renderTerrain3DFrame(
   mesh: Terrain3DMesh,
   view: Terrain3DView,
   width: number,
   height: number,
   tints: readonly Terrain3DTint[] = [],
+  paint: SurfacePaint | null = null,
 ): Terrain3DPixels {
   assertPreviewSize(width, height)
   const target = ensureRenderTarget(undefined, width, height)
-  const project = renderTerrain3DInto(target, mesh, view, tints)
+  const project = renderTerrain3DInto(target, mesh, view, tints, paint)
   return { pixels: new Uint8ClampedArray(target.pixels.buffer), project }
 }
 
@@ -1046,7 +1058,7 @@ export function renderTerrain3D(
   assertPreviewSize(width, height)
 
   const target = ensureRenderTarget(canvasTargets.get(canvas), width, height)
-  const project = renderTerrain3DInto(target, mesh, view, options.tints ?? [])
+  const project = renderTerrain3DInto(target, mesh, view, options.tints ?? [], options.paint ?? null)
   canvasTargets.set(canvas, target)
 
   if (canvas.width !== width) {

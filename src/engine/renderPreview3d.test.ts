@@ -379,6 +379,23 @@ describe('ski runs and forests in the 3D preview', () => {
     assert.deepEqual(rgbAt(tinted.pixels, size, 2, 2), rgbAt(plain.pixels, size, 2, 2))
   })
 
+  it('paints surfaces where they are on the map, and only on the terrain', () => {
+    const mesh = createTerrain3DMesh(createTerrain3DField(makeFlatHeightmap(9, 0.5)))
+    // Black in the north-east corner, fading to white on the way to the others.
+    const colors = new Uint8Array(2 * 2 * 3).fill(255)
+    colors.fill(0, 3, 6)
+    const plain = renderTerrain3DFrame(mesh, above, size, size)
+    const painted = renderTerrain3DFrame(mesh, above, size, size, [], { size: 2, colors })
+    const redAt = (x: number, y: number) => {
+      const point = painted.project({ x, y })
+      assert.ok(point)
+      return rgbAt(painted.pixels, size, Math.floor(point.x), Math.floor(point.y)).r
+    }
+    assert.ok(redAt(0.95, 0.05) < 60)
+    for (const [x, y] of [[0.05, 0.05], [0.05, 0.95], [0.95, 0.95]]) assert.ok(redAt(x, y) > 150)
+    assert.deepEqual(rgbAt(painted.pixels, size, 1, 1), rgbAt(plain.pixels, size, 1, 1))
+  })
+
   it('finds every point of open ground, and hides points behind a mountain', () => {
     // A wall from west to east across the middle.
     const wall = makeDirectionalRamp(65, (_, row) => Math.max(0, 1 - Math.abs(row - 32) / 6))

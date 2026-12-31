@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import { buildTerrainParams, TERRAIN_PRESETS } from '../presets.ts'
 import type { Heightmap, SkiSlopesData, WaterData } from '../types/terrain.ts'
 import { generateHeightmap } from './generateHeightmap.ts'
+import { blendSurfaces, createSurfacePaint, SURFACE_COLORS } from './surfaceOverlay.ts'
 import {
   DEFAULT_SURFACES,
   getSurfaceColumns,
@@ -222,5 +223,47 @@ describe('ground surfaces', () => {
       }
     }
     assert.throws(() => place(flat(0), CRISP, 0), RangeError)
+  })
+})
+
+describe('surface colors', () => {
+  /** Two by two points that all have these weights. */
+  const paintOf = (weights: number[]) =>
+    createSurfacePaint({
+      columns: 2,
+      weights: Uint8Array.from([...weights, ...weights, ...weights, ...weights]),
+      shares: { shore: 0, piste: 0, rock: 0, snow: 0, scree: 0, grass: 0 },
+    })
+  const near = (actual: ArrayLike<number>, expected: readonly number[]) => {
+    for (let i = 0; i < expected.length; i++) {
+      assert.ok(Math.abs(actual[i] - expected[i]) <= 1, `${actual[i]} is not ${expected[i]}`)
+    }
+  }
+
+  it('paint a surface in its color and keep shadows', () => {
+    const pixels = Uint8ClampedArray.from([230, 230, 230, 255, 115, 115, 115, 255])
+    blendSurfaces(pixels, 2, 1, paintOf([0, 0, 255, 0, 0, 0]))
+    near(pixels.subarray(0, 4), [...SURFACE_COLORS.rock, 255])
+    near(pixels.subarray(4, 8), [...SURFACE_COLORS.rock.map((channel) => channel / 2), 255])
+  })
+
+  it('mix by weight', () => {
+    const { colors } = paintOf([0, 0, 0, 128, 0, 127])
+    near(
+      colors,
+      SURFACE_COLORS.snow.map((snow, i) => (snow * 128 + SURFACE_COLORS.grass[i] * 127) / 255),
+    )
+  })
+
+  it('reach the edges of the map', () => {
+    const rock = SURFACE_COLORS.rock
+    const colors = new Uint8Array(3 * 3 * 3).fill(255)
+    colors.set(rock, 0) // north-west
+    colors.set(rock, 8 * 3) // south-east
+    const pixels = new Uint8ClampedArray(5 * 5 * 4).fill(255)
+    blendSurfaces(pixels, 5, 5, { size: 3, colors })
+    near(pixels.subarray(0, 3), rock)
+    near(pixels.subarray(24 * 4), rock)
+    near(pixels.subarray(12 * 4), [255, 255, 255])
   })
 })
