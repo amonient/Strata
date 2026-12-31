@@ -8,6 +8,7 @@ export const SETTINGS_GROUPS = [
   { id: 'water', label: 'Rivers and lakes' },
   { id: 'ski', label: 'Ski runs' },
   { id: 'forest', label: 'Forest' },
+  { id: 'textures', label: 'Textures' },
 ] as const
 
 export type SettingsGroupId = (typeof SETTINGS_GROUPS)[number]['id']

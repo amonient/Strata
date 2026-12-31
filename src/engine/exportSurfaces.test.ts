@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { createRawFileName } from './exportRaw.ts'
-import { createSurfaceFileName, encodeSurfaces, SURFACE_HEADER_BYTES } from './exportSurfaces.ts'
+import {
+  createSurfaceFileName,
+  encodeSurfaces,
+  getSurfaceFileSize,
+  SURFACE_HEADER_BYTES,
+} from './exportSurfaces.ts'
 import type { SurfaceMap } from './surfaces.ts'
 
 /** Snow along the northern edge and grass everywhere else. */
@@ -36,6 +41,11 @@ describe('surface export', () => {
   it('is named like the terrain file', () => {
     const file = { width: 1025, height: 1025, seed: 7, tile: { x: 1, y: 0 } }
     assert.equal(createSurfaceFileName(file), createRawFileName(file).replace('.raw', '.bytes'))
+  })
+
+  it('knows the size of the file beforehand', () => {
+    assert.equal(getSurfaceFileSize(17), encodeSurfaces(map, 4000).byteLength)
+    assert.equal(getSurfaceFileSize(1025), 6_291_472)
   })
 
   it('refuses incomplete maps', () => {

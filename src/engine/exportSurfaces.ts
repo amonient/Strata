@@ -1,6 +1,6 @@
 import { createRawFileName, downloadBlob } from './exportRaw.ts'
 import type { RawFileNameOptions } from './exportRaw.ts'
-import { SURFACES } from './surfaces.ts'
+import { getSurfaceColumns, SURFACES } from './surfaces.ts'
 import type { SurfaceMap } from './surfaces.ts'
 
 /**
@@ -22,6 +22,11 @@ import type { SurfaceMap } from './surfaces.ts'
 const MAGIC = 'STEX'
 export const SURFACE_FILE_VERSION = 1
 export const SURFACE_HEADER_BYTES = 16
+
+/** Bytes of the file for a terrain of this resolution. */
+export function getSurfaceFileSize(resolution: number): number {
+  return SURFACE_HEADER_BYTES + getSurfaceColumns(resolution) ** 2 * SURFACES.length
+}
 
 export function encodeSurfaces({ columns, weights }: SurfaceMap, mapSize: number): ArrayBuffer {
   const rowBytes = columns * SURFACES.length

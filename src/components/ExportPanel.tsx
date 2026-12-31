@@ -1,5 +1,6 @@
 import { createRawFileName } from '../engine/exportRaw.ts'
 import { createSkiDataFileName } from '../engine/exportSkiData.ts'
+import { createSurfaceFileName, getSurfaceFileSize } from '../engine/exportSurfaces.ts'
 import { getTilePosition } from '../engine/tiles.ts'
 import { formatFileSize, groupThousands } from '../format.ts'
 import type { ByteOrder, Seed, TerrainTile } from '../types/terrain.ts'
@@ -24,6 +25,9 @@ export interface ExportPanelProps {
   /** Whether the finished terrain has ski runs, lift hubs, forests or water. */
   hasSkiData: boolean
   onExportSkiData: () => void
+  /** Whether textures are on. */
+  hasTextures: boolean
+  onExportTextures: () => void
   resolution: number
   /** Edge length of the terrain in metres. */
   mapSize: number
@@ -48,6 +52,8 @@ export function ExportPanel({
   onExport,
   hasSkiData,
   onExportSkiData,
+  hasTextures,
+  onExportTextures,
   resolution,
   mapSize,
   worldHeight,
@@ -58,6 +64,7 @@ export function ExportPanel({
 }: ExportPanelProps) {
   const ready = status === 'ready'
   const rawBytes = resolution * resolution * 2
+  const textureBytes = getSurfaceFileSize(resolution)
   const file = { width: resolution, height: resolution, seed, tile }
   const position = getTilePosition(tile, mapSize)
   const unityValues: readonly [label: string, value: string, testId?: string][] = [
@@ -105,6 +112,17 @@ export function ExportPanel({
         {ready && !hasSkiData
           ? 'This terrain has no ski runs, lift hubs, forest or water.'
           : createSkiDataFileName(file)}
+      </p>
+      <button
+        type="button"
+        disabled={!ready || !hasTextures}
+        onClick={onExportTextures}
+        className={`mt-3 w-full ${PLAIN_BUTTON}`}
+      >
+        Save textures ({formatFileSize(textureBytes)})
+      </button>
+      <p className="mt-1.5 text-[15px] break-all text-mute">
+        {hasTextures ? createSurfaceFileName(file) : 'Turn on Textures to save them.'}
       </p>
       <p aria-live="polite" className="mt-2 font-medium break-all empty:hidden">
         {exportNotice}

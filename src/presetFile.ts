@@ -8,6 +8,8 @@ import { countRequestedRuns } from './engine/generateSkiSlopes.ts'
 import { DEFAULT_FOREST, FOREST_RANGES } from './engine/forests.ts'
 import type { ForestSettings } from './engine/forests.ts'
 import { MAX_TOTAL_RUNS, SKI_RANGES } from './engine/skiRules.ts'
+import { DEFAULT_SURFACES, SURFACE_RANGES } from './engine/surfaces.ts'
+import type { SurfaceSettings } from './engine/surfaces.ts'
 import { WATER_RANGES } from './engine/water.ts'
 import { CENTRE_TILE, isTileIndex } from './engine/tiles.ts'
 import { MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './engine/worldScale.ts'
@@ -54,6 +56,7 @@ export interface PresetFileState {
   tile: TerrainTile
   shaping: ShapingParams
   forest: ForestSettings
+  textures: SurfaceSettings
   exportSettings: ExportSettings
   preview: PresetPreviewSettings
 }
@@ -67,6 +70,7 @@ export interface PresetFileDocument {
   tile: TerrainTile
   shaping: ShapingParams
   forest: ForestSettings
+  textures: SurfaceSettings
   exportSettings: ExportSettings
   preview: PresetPreviewSettings
 }
@@ -107,6 +111,7 @@ export function createDefaultPresetFileState(): PresetFileState {
     tile: { ...CENTRE_TILE },
     shaping: cloneShaping(DEFAULT_SHAPING),
     forest: { ...DEFAULT_FOREST },
+    textures: { ...DEFAULT_SURFACES },
     exportSettings: { ...DEFAULT_EXPORT_SETTINGS },
     preview: { ...DEFAULT_PRESET_PREVIEW },
   }
@@ -122,6 +127,7 @@ export function createPresetDocument(state: PresetFileState): PresetFileDocument
     tile: { ...state.tile },
     shaping: cloneShaping(state.shaping),
     forest: { ...state.forest },
+    textures: { ...state.textures },
     exportSettings: { ...state.exportSettings },
     preview: { ...state.preview },
   }
@@ -333,6 +339,27 @@ function readForest(source: JsonRecord, issues: string[]): ForestSettings {
     maxSlope: read('maxSlope'),
     treeLine: read('treeLine'),
     pisteClearance: read('pisteClearance'),
+  }
+}
+
+/** Files from before there were textures mean the defaults. */
+function readTextures(source: JsonRecord, issues: string[]): SurfaceSettings {
+  const { textures } = source
+  if (textures === undefined) return { ...DEFAULT_SURFACES }
+  if (!isRecord(textures)) {
+    issues.push('textures')
+    return { ...DEFAULT_SURFACES }
+  }
+  const read = (key: keyof typeof SURFACE_RANGES) => {
+    const [min, max] = SURFACE_RANGES[key]
+    return readNumber(textures, key, DEFAULT_SURFACES[key], min, max, `textures.${key}`, issues)
+  }
+  return {
+    enabled: readBoolean(textures, 'enabled', DEFAULT_SURFACES.enabled, 'textures.enabled', issues),
+    snowLine: read('snowLine'),
+    rockFrom: read('rockFrom'),
+    screeFrom: read('screeFrom'),
+    softness: read('softness'),
   }
 }
 
@@ -759,6 +786,7 @@ export function parsePresetJson(text: string): PresetImportResult {
     tile: readTile(raw, issues),
     shaping: parseShaping(raw.shaping, issues),
     forest: readForest(raw, issues),
+    textures: readTextures(raw, issues),
     exportSettings: parseExportSettings(raw.exportSettings, issues),
     preview: parsePreviewSettings(raw.preview, issues),
   }

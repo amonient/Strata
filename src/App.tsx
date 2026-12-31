@@ -18,16 +18,20 @@ import {
   MountainControls,
 } from './components/ShapingControls.tsx'
 import { SkiSlopesControls } from './components/SkiSlopesControls.tsx'
+import { TextureControls } from './components/TextureControls.tsx'
 import { WaterControls } from './components/WaterControls.tsx'
 import { TileGrid } from './components/TileGrid.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
 import { downloadSkiData, hasSkiData } from './engine/exportSkiData.ts'
+import { downloadSurfaces } from './engine/exportSurfaces.ts'
 import { DEFAULT_FOREST, measureForestGround, placeForests } from './engine/forests.ts'
 import type { ForestSettings } from './engine/forests.ts'
 import {
   generateGridPreviewInWorker,
   generateHeightmapInWorker,
 } from './engine/heightmapWorkerClient.ts'
+import { DEFAULT_SURFACES, measureSurfaceGround, placeSurfaces } from './engine/surfaces.ts'
+import type { SurfaceSettings } from './engine/surfaces.ts'
 import { CENTRE_TILE, isCentreTile } from './engine/tiles.ts'
 import type { SkiProgress } from './engine/workerProtocol.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
@@ -65,6 +69,9 @@ import type {
   TerrainParams,
   TerrainTile,
 } from './types/terrain.ts'
+
+/** Most texture points along an edge in the views, so that sliders stay quick. */
+const PREVIEW_SURFACE_COLUMNS = 1024
 
 interface PresetFileNotice {
   tone: 'success' | 'warning' | 'error'
@@ -199,6 +206,9 @@ export default function App() {
   const [forestSettings, setForestSettings] = useState<ForestSettings>(() => ({
     ...DEFAULT_FOREST,
   }))
+  const [textureSettings, setTextureSettings] = useState<SurfaceSettings>(() => ({
+    ...DEFAULT_SURFACES,
+  }))
   const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({
     ...DEFAULT_EXPORT_SETTINGS,
   }))
@@ -292,6 +302,22 @@ export default function App() {
   const forest = useMemo(
     () => (forestGround === null ? null : placeForests(forestGround, forestSettings)),
     [forestGround, forestSettings],
+  )
+  const surfaceGround = useMemo(
+    () =>
+      result === null || !textureSettings.enabled
+        ? null
+        : measureSurfaceGround(result.heightmap, {
+            worldHeight: resultWorldHeight,
+            seed: result.seed,
+            tile: result.tile,
+            maxColumns: PREVIEW_SURFACE_COLUMNS,
+          }),
+    [result, resultWorldHeight, textureSettings.enabled],
+  )
+  const surfaces = useMemo(
+    () => (surfaceGround === null ? null : placeSurfaces(surfaceGround, textureSettings)),
+    [surfaceGround, textureSettings],
   )
   const showSkiOverlay = shaping.skiSlopesEnabled && shaping.skiShowOverlay
 
@@ -414,6 +440,16 @@ export default function App() {
     )
   }
 
+  function resetTexturesButton(): ReactNode {
+    const start: SurfaceSettings = { ...DEFAULT_SURFACES, enabled: textureSettings.enabled }
+    if (JSON.stringify(start) === JSON.stringify(textureSettings)) return null
+    return (
+      <button type="button" onClick={() => handleTexturesChange(start)} className={LINK_BUTTON}>
+        Reset
+      </button>
+    )
+  }
+
   function handleSelectPreset(preset: TerrainPreset) {
     setStartShaping(preset.shaping)
     setShaping({
@@ -495,6 +531,7 @@ export default function App() {
         skiManualHubs: shaping.skiManualHubs.map((hub) => ({ ...hub })),
       },
       forest: { ...forestSettings },
+      textures: { ...textureSettings },
       exportSettings: { ...exportSettings },
       preview: {
         kind: previewKind,
@@ -527,6 +564,7 @@ export default function App() {
       setShaping(state.shaping)
       setStartShaping(state.shaping)
       setForestSettings(state.forest)
+      setTextureSettings(state.textures)
       setExportSettings(state.exportSettings)
       setPreviewKind(state.preview.kind)
       setPreviewMode(state.preview.mode)
@@ -554,6 +592,11 @@ export default function App() {
 
   function handleForestChange(next: ForestSettings) {
     setForestSettings(next)
+    setExportNotice(null)
+  }
+
+  function handleTexturesChange(next: SurfaceSettings) {
+    setTextureSettings(next)
     setExportNotice(null)
   }
 
@@ -613,6 +656,35 @@ export default function App() {
     }
   }
 
+  function handleExportTextures() {
+    if (status !== 'ready' || result === null || !textureSettings.enabled) {
+      return
+    }
+
+    try {
+      const { heightmap, seed, tile: resultTile } = result
+      // Finer than the views on large maps, so it is measured again.
+      const ground = measureSurfaceGround(heightmap, {
+        worldHeight: resultWorldHeight,
+        seed,
+        tile: resultTile,
+      })
+      const fileName = downloadSurfaces(placeSurfaces(ground, textureSettings), {
+        width: heightmap.width,
+        height: heightmap.height,
+        mapSize: getMapSizeMeters(heightmap.width),
+        name: 'mountain',
+        seed,
+        tile: resultTile,
+      })
+      setExportNotice(`Saved ${fileName}`)
+    } catch (error) {
+      setExportNotice(
+        `Could not save the textures: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
   function renderSettings(): ReactNode {
     if (exportOpen) {
       return (
@@ -625,6 +697,8 @@ export default function App() {
           onExport={handleExport}
           hasSkiData={hasSkiData(result?.heightmap, forest)}
           onExportSkiData={handleExportSkiData}
+          hasTextures={textureSettings.enabled}
+          onExportTextures={handleExportTextures}
           resolution={resolution}
           mapSize={mapSize}
           worldHeight={shaping.worldHeight}
@@ -683,6 +757,15 @@ export default function App() {
             onChange={handleForestChange}
             worldHeight={shaping.worldHeight}
             action={resetForestButton()}
+          />
+        )
+      case 'textures':
+        return (
+          <TextureControls
+            settings={textureSettings}
+            onChange={handleTexturesChange}
+            worldHeight={shaping.worldHeight}
+            action={resetTexturesButton()}
           />
         )
     }
@@ -745,6 +828,7 @@ export default function App() {
           water: shaping.waterEnabled,
           ski: shaping.skiSlopesEnabled,
           forest: forestSettings.enabled,
+          textures: textureSettings.enabled,
         }}
       />
 
@@ -766,6 +850,7 @@ export default function App() {
         onShowSkiSettings={() => handleSelectGroup('ski')}
         showSkiOverlay={showSkiOverlay}
         forest={forest}
+        surfaces={surfaces}
         hubPlacementMode={activeHubPlacementMode}
         onPlaceHub={handlePlaceManualHub}
       >

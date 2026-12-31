@@ -26,6 +26,9 @@ import {
   renderSkiOverlay,
   SKI_OVERLAY_COLORS,
 } from '../engine/skiOverlay.ts'
+import { createSurfacePaint, renderSurfaceOverlay, SURFACE_COLORS } from '../engine/surfaceOverlay.ts'
+import { SURFACES } from '../engine/surfaces.ts'
+import type { Surface, SurfaceMap } from '../engine/surfaces.ts'
 import {
   createWaterCover,
   renderRivers,
@@ -104,6 +107,15 @@ const SKI_DIFFICULTIES = [
   { difficulty: 'hard', label: 'Hard' },
 ] as const
 
+const SURFACE_LABELS: Readonly<Record<Surface, string>> = {
+  shore: 'Shore',
+  piste: 'Piste',
+  rock: 'Rock',
+  snow: 'Snow',
+  scree: 'Scree',
+  grass: 'Grass',
+}
+
 export interface PreviewPanelProps {
   heightmap: Heightmap | null
   mode: PreviewMode
@@ -126,6 +138,8 @@ export interface PreviewPanelProps {
   showSkiOverlay: boolean
   /** Forest areas to draw over the terrain, or null when they are off. */
   forest: ForestMap | null
+  /** What the ground is made of, or null when textures are off. */
+  surfaces: SurfaceMap | null
   /** Active manual hub placement mode, or null when not placing. */
   hubPlacementMode: SkiHubKind | null
   /** Called with normalized [0, 1] map coordinates on placement clicks. */
@@ -164,6 +178,7 @@ export function PreviewPanel({
   onShowSkiSettings,
   showSkiOverlay,
   forest,
+  surfaces,
   hubPlacementMode,
   onPlaceHub,
   children,
@@ -222,6 +237,13 @@ export function PreviewPanel({
     [forest, waterCover, is3d],
   )
 
+  // Heights are plain gray, so that they can be read.
+  const shownSurfaces = is3d || mode === 'hillshade' ? surfaces : null
+  const paint = useMemo(
+    () => (shownSurfaces === null ? null : createSurfacePaint(shownSurfaces)),
+    [shownSurfaces],
+  )
+
   // Turning the 3D view must not draw the map again, and the other way round.
   const camera = is3d ? view : null
   useLayoutEffect(() => {
@@ -247,6 +269,9 @@ export function PreviewPanel({
           exaggeration: PREVIEW_EXAGGERATION,
           palette: 'snow',
         })
+        if (paint !== null) {
+          renderSurfaceOverlay(canvas, paint)
+        }
         if (forest !== null) {
           renderForestOverlay(canvas, forest)
         }
@@ -258,7 +283,7 @@ export function PreviewPanel({
           renderSkiOverlay(canvas, heightmap.skiSlopes, { scale: width / OVERLAY_MAP_WIDTH })
         }
       } else if (mesh !== null) {
-        const project = renderTerrain3D(canvas, mesh, camera, { tints })
+        const project = renderTerrain3D(canvas, mesh, camera, { tints, paint })
         if (water !== undefined) {
           renderRivers(canvas, water, heightmap.width, {
             scale: Math.min(width, height) / OVERLAY_MAP_WIDTH,
@@ -278,7 +303,7 @@ export function PreviewPanel({
     } catch (error) {
       setRenderError(error instanceof Error ? error.message : String(error))
     }
-  }, [heightmap, mode, mesh, camera, showSkiOverlay, forest, water, waterCover, tints, frame, size])
+  }, [heightmap, mode, mesh, camera, showSkiOverlay, forest, water, waterCover, tints, paint, frame, size])
 
   // React attaches wheel listeners passively, so use a native non-passive
   // listener to stop the page from scrolling while zooming the 3D preview.
@@ -520,7 +545,10 @@ export function PreviewPanel({
       )}
 
       <div className="absolute right-2 bottom-2 flex w-[132px] flex-col gap-2 text-sm @min-[600px]:right-3.5 @min-[600px]:bottom-3.5 @min-[600px]:w-[186px] @min-[600px]:text-[15px]">
-        {(skiSummary !== null || forest !== null || water !== undefined) && (
+        {(skiSummary !== null ||
+          forest !== null ||
+          water !== undefined ||
+          shownSurfaces !== null) && (
           <div className="rounded bg-white px-2.5 py-2 @min-[600px]:px-3">
             {skiSummary !== null && (
               <ul data-testid="ski-run-legend">
@@ -557,6 +585,20 @@ export function PreviewPanel({
                 />
                 Water
               </p>
+            )}
+            {shownSurfaces !== null && (
+              <ul data-testid="surface-legend" className="grid grid-cols-2 @min-[600px]:grid-cols-1">
+                {SURFACES.filter((surface) => shownSurfaces.shares[surface] > 0).map((surface) => (
+                  <li key={surface} className="flex items-center gap-1.5 @min-[600px]:gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="h-3 w-3 shrink-0 rounded-[2px] border border-edge @min-[600px]:mx-1"
+                      style={{ backgroundColor: `rgb(${SURFACE_COLORS[surface].join(' ')})` }}
+                    />
+                    {SURFACE_LABELS[surface]}
+                  </li>
+                ))}
+              </ul>
             )}
             {missingRuns && (
               <button

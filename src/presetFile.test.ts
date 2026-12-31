@@ -13,6 +13,7 @@ import {
 } from './presetFile.ts'
 import { DEFAULT_FOREST } from './engine/forests.ts'
 import { SKI_RANGES } from './engine/skiRules.ts'
+import { DEFAULT_SURFACES } from './engine/surfaces.ts'
 import type { PresetFileState } from './presetFile.ts'
 import {
   DEFAULT_EXPORT_SETTINGS,
@@ -63,6 +64,7 @@ function sampleState(): PresetFileState {
       ],
     },
     forest: { enabled: true, cover: 0.35, maxSlope: 40, treeLine: 0.55, pisteClearance: 18 },
+    textures: { enabled: true, snowLine: 0.4, rockFrom: 45, screeFrom: 30, softness: 0.5 },
     exportSettings: { byteOrder: 'big', flipY: false },
     preview: { kind: '3d', mode: 'grayscale', terrainHeightScale: 0.75, detail: 1025 },
   }
@@ -659,5 +661,27 @@ describe('preset forests', () => {
     const broken = parsePresetJson(JSON.stringify({ ...document(), forest: [] }))
     assert.deepEqual(broken.state.forest, DEFAULT_FOREST)
     assert.deepEqual(broken.issues, ['forest'])
+  })
+})
+
+describe('preset textures', () => {
+  const document = () => JSON.parse(serializePresetJson(sampleState())) as Record<string, unknown>
+
+  it('takes the defaults for older files, without an issue', () => {
+    const { textures: _textures, ...older } = document()
+    const { state, issues } = parsePresetJson(JSON.stringify(older))
+    assert.deepEqual(state.textures, DEFAULT_SURFACES)
+    assert.equal(state.textures.enabled, false)
+    assert.deepEqual(issues, [])
+  })
+
+  it('replaces only what is invalid, and reports it', () => {
+    const textures = { enabled: 'yes', snowLine: 2, rockFrom: 45, screeFrom: 30 }
+    const { state, issues } = parsePresetJson(JSON.stringify({ ...document(), textures }))
+    assert.deepEqual(state.textures, { ...DEFAULT_SURFACES, rockFrom: 45, screeFrom: 30 })
+    assert.deepEqual(issues, ['textures.enabled', 'textures.snowLine', 'textures.softness'])
+    const broken = parsePresetJson(JSON.stringify({ ...document(), textures: [] }))
+    assert.deepEqual(broken.state.textures, DEFAULT_SURFACES)
+    assert.deepEqual(broken.issues, ['textures'])
   })
 })
