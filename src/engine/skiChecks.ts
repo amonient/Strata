@@ -3,6 +3,7 @@ import {
   DEGREES,
   FLAT_GRADIENT,
   GRADIENT_WINDOW,
+  HUB_WATER_GAP,
   HUB_ALLOWANCE,
   MAX_FLAT_LENGTH,
   MAX_RISE,
@@ -10,6 +11,7 @@ import {
   MERGE_RADIUS,
   sampleElevation,
   SKI_GRADIENTS,
+  WATER_GAP,
 } from './skiRules.ts'
 import type { SkiLimits, SkiMap, SkiPath } from './skiRules.ts'
 
@@ -112,6 +114,30 @@ export function checkWidths(
     message: `The piste would be narrower than ${limits.minWidth} m or change width too suddenly.`,
     index,
   }
+}
+
+/** Room for what lies between two path points, in metres. */
+const WATER_MARGIN = 1
+
+/** Whether the piste and the hubs at both ends keep their distance from water. */
+export function checkWater(
+  { xs, ys }: SkiPath,
+  widths: Float64Array,
+  distanceTo: (x: number, y: number) => number,
+): SkiProblem | null {
+  const last = xs.length - 1
+  for (let i = 0; i <= last; i++) {
+    const distance = distanceTo(xs[i], ys[i]) - WATER_MARGIN
+    const isEnd = i === 0 || i === last
+    if (distance - widths[i] / 2 < WATER_GAP || (isEnd && distance < HUB_WATER_GAP)) {
+      return {
+        code: 'water',
+        message: 'The routes tried come too close to a river or lake.',
+        index: i,
+      }
+    }
+  }
+  return null
 }
 
 /** Gradient, flat stretches, climbs and side tilt on the finished terrain. */

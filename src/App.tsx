@@ -18,6 +18,7 @@ import {
   MountainControls,
 } from './components/ShapingControls.tsx'
 import { SkiSlopesControls } from './components/SkiSlopesControls.tsx'
+import { WaterControls } from './components/WaterControls.tsx'
 import { TileGrid } from './components/TileGrid.tsx'
 import { downloadRawHeightmap } from './engine/exportRaw.ts'
 import { downloadSkiData, hasSkiData } from './engine/exportSkiData.ts'
@@ -31,7 +32,12 @@ import { CENTRE_TILE, isCentreTile } from './engine/tiles.ts'
 import type { SkiProgress } from './engine/workerProtocol.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
 import { DEFAULT_WORLD_HEIGHT, getMapSizeMeters } from './engine/worldScale.ts'
-import { MAX_TERRAIN_HEIGHT_SCALE, MIN_TERRAIN_HEIGHT_SCALE } from './engine/renderPreview3d.ts'
+import {
+  DEFAULT_TERRAIN_3D_GRID_SIZE,
+  MAX_TERRAIN_HEIGHT_SCALE,
+  MIN_TERRAIN_HEIGHT_SCALE,
+} from './engine/renderPreview3d.ts'
+import type { Terrain3DGridSize } from './engine/renderPreview3d.ts'
 import { formatDuration, formatMapSize, formatMeters } from './format.ts'
 import { downloadPresetJson, parsePresetJson } from './presetFile.ts'
 import type { PresetFileState } from './presetFile.ts'
@@ -42,6 +48,7 @@ import {
   DEFAULT_SEED_INPUT,
   DEFAULT_SHAPING,
   DEFAULT_SKI,
+  DEFAULT_WATER,
   findMatchingPresetId,
   parseSeedInput,
   TERRAIN_PRESETS,
@@ -101,6 +108,7 @@ const GROUP_KEYS: Partial<Record<SettingsGroupId, readonly (keyof ShapingParams)
   ],
   erosion: ['erosionIterations', 'erosionStrength', 'erosionTalus'],
   edges: ['edgeFlatten'],
+  water: ['waterEnabled', 'waterRivers', 'waterLakes', 'waterRiverWidth'],
   ski: [
     'skiSlopesEnabled',
     'skiHubMode',
@@ -126,25 +134,29 @@ const GENERATION_DEBOUNCE_MS = 120
 /**
  * Key describing the generation-relevant parameters only.
  *
- * Preview-only ski overlay toggles, manual hubs in auto mode or on neighbours, and ski shaping
- * values and the terrain height in metres while ski slopes are disabled do not
+ * Preview-only ski overlay toggles, manual hubs in auto mode or on neighbours, and the values of
+ * ski runs and water and the terrain height in metres while those are off do not
  * change the heightmap, so they are normalized away to avoid needless worker runs.
  */
 function createGenerationKey(params: TerrainParams): string {
   const usesManualHubs =
     params.skiHubMode !== 'auto' && params.tileX === 0 && params.tileY === 0
+  const water = params.waterEnabled ? {} : DEFAULT_WATER
   if (!params.skiSlopesEnabled) {
     return JSON.stringify({
       ...params,
+      ...water,
       ...DEFAULT_SKI,
       skiManualHubs: [],
       softenMountains: params.softenMountains,
-      // Without ski slopes, only softening depends on the real height.
-      worldHeight: params.softenMountains ? params.worldHeight : DEFAULT_WORLD_HEIGHT,
+      // Without ski slopes, only softening and water depend on the real height.
+      worldHeight:
+        params.softenMountains || params.waterEnabled ? params.worldHeight : DEFAULT_WORLD_HEIGHT,
     })
   }
   return JSON.stringify({
     ...params,
+    ...water,
     skiShowOverlay: true,
     skiManualHubs: usesManualHubs ? params.skiManualHubs : [],
   })
@@ -155,6 +167,7 @@ function createGridParams(params: TerrainParams): TerrainParams {
   return {
     ...params,
     ...DEFAULT_SKI,
+    ...DEFAULT_WATER,
     skiManualHubs: [],
     tileX: 0,
     tileY: 0,
@@ -191,6 +204,9 @@ export default function App() {
   }))
   const [previewMode, setPreviewMode] = useState<PreviewMode>('hillshade')
   const [previewKind, setPreviewKind] = useState<PreviewKind>('3d')
+  const [previewDetail, setPreviewDetail] = useState<Terrain3DGridSize>(
+    DEFAULT_TERRAIN_3D_GRID_SIZE,
+  )
 
   const [status, setStatus] = useState<GenerationStatus>('idle')
   const [gridPreview, setGridPreview] = useState<Heightmap | null>(null)
@@ -233,10 +249,13 @@ export default function App() {
   const isCentre = isCentreTile(tile)
   const activeHubPlacementMode =
     isCentre && shaping.skiSlopesEnabled && shaping.skiHubMode !== 'auto' ? hubPlacementMode : null
-  // Runs and softening are made for one height. Other terrain can be any height,
+  // Runs, water and softening are made for one height. Other terrain can be any height,
   // and is not made again when it changes.
   const resultWorldHeight =
-    result === null || result.softened || result.heightmap.skiSlopes !== undefined
+    result === null ||
+    result.softened ||
+    result.heightmap.water !== undefined ||
+    result.heightmap.skiSlopes !== undefined
       ? (result?.worldHeight ?? shaping.worldHeight)
       : shaping.worldHeight
   // The 3D view shows true proportions, as far as the renderer allows.
@@ -481,6 +500,7 @@ export default function App() {
         kind: previewKind,
         mode: previewMode,
         terrainHeightScale,
+        detail: previewDetail,
       },
     }
   }
@@ -510,6 +530,7 @@ export default function App() {
       setExportSettings(state.exportSettings)
       setPreviewKind(state.preview.kind)
       setPreviewMode(state.preview.mode)
+      setPreviewDetail(state.preview.detail)
       setHubPlacementMode(null)
       setExportNotice(null)
 
@@ -587,7 +608,7 @@ export default function App() {
       setExportNotice(`Saved ${fileName}`)
     } catch (error) {
       setExportNotice(
-        `Could not save the ski and forest data: ${error instanceof Error ? error.message : String(error)}`,
+        `Could not save the ski, forest and water data: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
   }
@@ -635,6 +656,14 @@ export default function App() {
         return <ErosionControls {...common} />
       case 'edges':
         return <EdgeControls {...common} />
+      case 'water':
+        return (
+          <WaterControls
+            {...common}
+            mapSize={mapSize}
+            water={status === 'ready' ? (result?.heightmap.water ?? null) : null}
+          />
+        )
       case 'ski':
         return (
           <SkiSlopesControls
@@ -713,6 +742,7 @@ export default function App() {
         inUse={{
           coast: shaping.islandMode,
           erosion: shaping.erosionIterations > 0,
+          water: shaping.waterEnabled,
           ski: shaping.skiSlopesEnabled,
           forest: forestSettings.enabled,
         }}
@@ -728,6 +758,8 @@ export default function App() {
           if (kind === '3d') setHubPlacementMode(null)
         }}
         terrainHeightScale={terrainHeightScale}
+        detail={previewDetail}
+        onDetailChange={setPreviewDetail}
         generating={status === 'generating' || status === 'idle'}
         skiProgress={skiProgress}
         skiSummary={skiSummary}

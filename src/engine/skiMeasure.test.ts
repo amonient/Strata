@@ -7,6 +7,7 @@ import {
   measureRun,
   measureSummits,
   measureTerrain,
+  measureWaterGap,
 } from './skiMeasure.ts'
 import type { MapPoint, MeasuredMap } from './skiMeasure.ts'
 
@@ -283,5 +284,26 @@ describe('measureGap', () => {
     const eastward = line(hub, { x: 900, y: 100 })
     near(measureGap(southward, eastward, [hub], 45), 155, 2, 'gap past the hub')
     near(measureGap(southward, eastward, [], 45), -45, 1e-6, 'overlap')
+  })
+})
+
+describe('distance to water', () => {
+  /** Ground at 500 m with a lake bed west of 300 m and sea east of 700 m. */
+  const map = makeMap((x) => (x <= 300 ? 390 : x >= 700 ? 100 : 500))
+  const dry = { rivers: [], lakes: [], cells: [0], columns: 1, seaLevel: null }
+
+  it('measures from the piste edge and from both ends', () => {
+    const river = { points: [{ x: 0.55, y: 0, width: 10 }, { x: 0.55, y: 1, width: 10 }] }
+    const { piste, ends } = measureWaterGap(map, { ...dry, rivers: [river] }, southward, 40)
+    near(piste, 25, 0.01, 'piste')
+    near(ends, 45, 0.01, 'ends')
+  })
+
+  it('finds lakes by their level and the sea by its height', () => {
+    const beside = line({ x: 340, y: 100 }, { x: 340, y: 900 })
+    near(measureWaterGap(map, { ...dry, lakes: [{ level: 0.4 }], cells: [1] }, beside, 30).piste, 20, 0.01, 'lake')
+    const coast = line({ x: 660, y: 100 }, { x: 660, y: 900 })
+    near(measureWaterGap(map, { ...dry, seaLevel: Math.fround(0.1) }, coast, 30).ends, 35, 0.01, 'sea')
+    assert.equal(measureWaterGap(map, dry, beside).piste, Infinity)
   })
 })

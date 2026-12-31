@@ -79,6 +79,15 @@ describe('summarizeSkiRuns', () => {
     assert.equal(tip, null)
   })
 
+  it('explains hubs in water once, and blames rivers for missing runs', () => {
+    const hub = { code: 'hub_in_water', message: 'A top hub is in water.' } as const
+    const every = summarizeSkiRuns(result(['easy'], [{ ...hub, hubId: 'a' }, { ...hub, hubId: 'b' }], 1), 4000, true)
+    assert.deepEqual(every.reasons, [hub.message])
+    assert.ok(every.headline)
+    const issue = { code: 'water', message: 'Too close to a river.', difficulty: 'hard' } as const
+    assert.match(summarizeSkiRuns(result(['easy'], [issue], 2), 4000, true).tip ?? '', /rivers/)
+  })
+
   it('suggests softening the mountains until that is on', () => {
     const steep = { code: 'gradient', message: 'Too steep.', difficulty: 'hard' } as const
     const tipFor = (mapSize: number, softened: boolean, issue: SkiDiagnosticIssue = steep) =>

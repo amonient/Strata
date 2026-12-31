@@ -2,7 +2,7 @@
 export const METERS_PER_RESOLUTION_UNIT = 4
 
 /** Default elevation, in world metres, of normalized height 1. */
-export const DEFAULT_WORLD_HEIGHT = 1500
+export const DEFAULT_WORLD_HEIGHT = 600
 export const MIN_WORLD_HEIGHT = 10
 export const MAX_WORLD_HEIGHT = 5000
 

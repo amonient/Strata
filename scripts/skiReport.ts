@@ -6,7 +6,11 @@
  *   npm run ski:report -- 2049 --runs=50   ask for 50 runs, in the default mix
  *   npm run ski:report -- --preset=all     every starter preset, or one by its id
  *   npm run ski:report -- --soften         with "Soften mountains for skiing" on
+ *   npm run ski:report -- --water          with rivers and lakes
  *   npm run ski:report -- --set=worldHeight=2500,cliffSteepness=0.4   change any number
+ *
+ * The spec's targets are for summits of 1500 m, so that is the height used here.
+ * Add --set=worldHeight=600 for the app's default.
  */
 import { generateHeightmap } from '../src/engine/generateHeightmap.ts'
 import {
@@ -15,8 +19,10 @@ import {
   measureRun,
   measureSummits,
   measureTerrain,
+  measureWaterGap,
   ROUNDING_TOLERANCE,
   SKI_RULES,
+  TARGET_WORLD_HEIGHT,
   TERRAIN_RULES,
 } from '../src/engine/skiMeasure.ts'
 import type { MapPoint, MeasuredMap, RunMeasurement } from '../src/engine/skiMeasure.ts'
@@ -40,6 +46,7 @@ const flag = (name: string) =>
 /** Total runs asked for with `--runs`, or null for the preset's own. */
 const requestedRuns = flag('runs') === undefined ? null : Number(flag('runs'))
 const soften = args.includes('--soften')
+const withWater = args.includes('--water')
 const edits = Object.fromEntries(
   (flag('set') ?? '')
     .split(',')
@@ -76,7 +83,15 @@ function measureCase(preset: (typeof TERRAIN_PRESETS)[number], resolution: numbe
           skiHardRuns: share,
         }
   const params = buildTerrainParams(
-    { ...preset.shaping, ...mix, ...edits, softenMountains: soften, skiSlopesEnabled: true },
+    {
+      ...preset.shaping,
+      worldHeight: TARGET_WORLD_HEIGHT,
+      ...mix,
+      ...edits,
+      softenMountains: soften,
+      waterEnabled: withWater,
+      skiSlopesEnabled: true,
+    },
     resolution,
     seed,
   )
@@ -149,6 +164,12 @@ function measureCase(preset: (typeof TERRAIN_PRESETS)[number], resolution: numbe
       minGap = Math.min(minGap, measureGap(a.points, b.points, shared, a.run.widths, b.run.widths))
     }
   }
+  const { water } = final
+  const waterGaps =
+    water === undefined
+      ? []
+      : runs.map(({ points, run }) => measureWaterGap(finalMap, water, points, run.widths))
+  const describeGap = (gap: number) => (Number.isFinite(gap) ? `${gap.toFixed(0)} m` : 'no water')
   const change = measureChange(original.data, final.data, resolution, params.worldHeight)
   const none = runs.length === 0
   /** A rule about runs has nothing to measure when there are none. */
@@ -248,6 +269,20 @@ function measureCase(preset: (typeof TERRAIN_PRESETS)[number], resolution: numbe
       value: Number.isFinite(minGap) ? `${minGap.toFixed(0)} m` : 'fewer than 2 runs',
       pass: Number.isFinite(minGap) ? minGap >= SKI_RULES.minPisteGap : null,
     },
+    ...(final.water === undefined
+      ? []
+      : [
+          runCheck(
+            `piste to water (>= ${SKI_RULES.minWaterGap} m)`,
+            () => describeGap(Math.min(...waterGaps.map(({ piste }) => piste))),
+            () => waterGaps.every(({ piste }) => piste >= SKI_RULES.minWaterGap),
+          ),
+          runCheck(
+            `hub to water (>= ${SKI_RULES.minHubWaterGap} m)`,
+            () => describeGap(Math.min(...waterGaps.map(({ ends }) => ends))),
+            () => waterGaps.every(({ ends }) => ends >= SKI_RULES.minHubWaterGap),
+          ),
+        ]),
     {
       label: `largest cut / fill (<= ${SKI_RULES.maxCutFill} m)`,
       value: `${change.maxCut.toFixed(1)} / ${change.maxFill.toFixed(1)} m`,

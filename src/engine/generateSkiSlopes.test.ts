@@ -5,14 +5,14 @@ import type { ShapingParams } from '../presets.ts'
 import type { Heightmap, SkiDifficulty, SkiHub, SkiManualHub, SkiRun, TerrainParams } from '../types/terrain.ts'
 import { generateHeightmap } from './generateHeightmap.ts'
 import { applySkiSlopes, countRequestedRuns } from './generateSkiSlopes.ts'
-import { measureChange, measureGap, measureRun, SKI_RULES } from './skiMeasure.ts'
+import { measureChange, measureGap, measureRun, measureWaterGap, SKI_RULES, TARGET_WORLD_HEIGHT } from './skiMeasure.ts'
 import type { MapPoint } from './skiMeasure.ts'
 import { SKI_RANGES } from './skiRules.ts'
-import { getMapSizeMeters } from './worldScale.ts'
+import { DEFAULT_WORLD_HEIGHT, getMapSizeMeters } from './worldScale.ts'
 
 const resort = TERRAIN_PRESETS.find(({ id }) => id === 'ski-resort')
 assert.ok(resort)
-const RESORT = resort.shaping
+const RESORT = { ...resort.shaping, worldHeight: TARGET_WORLD_HEIGHT }
 
 function resortParams(edit: Partial<ShapingParams> = {}, resolution = 1025, seed = 1234) {
   return buildTerrainParams({ ...RESORT, ...edit }, resolution, seed)
@@ -49,6 +49,11 @@ function assertRules(final: Heightmap, original: Heightmap, params: TerrainParam
   }))
   for (const { run, points } of runs) {
     const measured = measureRun(map, points, run.widths)
+    if (final.water !== undefined) {
+      const gap = measureWaterGap(map, final.water, points, run.widths)
+      assert.ok(gap.piste >= SKI_RULES.minWaterGap, `${run.id} is ${gap.piste} m from water`)
+      assert.ok(gap.ends >= SKI_RULES.minHubWaterGap, `a hub of ${run.id} is ${gap.ends} m from it`)
+    }
     const name = `${run.id} (${run.difficulty})`
     assert.ok(measured.maxGradient <= SKI_RULES.maxGradient[run.difficulty], `${name} gradient`)
     assert.ok(measured.longestFlat <= SKI_RULES.maxFlatLength, `${name} flat`)
@@ -92,6 +97,13 @@ describe('ski slopes on the Ski Resort preset', () => {
   it('makes runs that pass every rule on the final terrain', () => {
     assertRules(first, generateHeightmap({ ...params, skiSlopesEnabled: false }), params)
     assert.ok(first.skiSlopes && first.skiSlopes.runs.length >= 4)
+  })
+
+  it('makes every run at the default height too', () => {
+    const lower = resortParams({ worldHeight: DEFAULT_WORLD_HEIGHT })
+    const map = generateHeightmap(lower)
+    assertRules(map, generateHeightmap({ ...lower, skiSlopesEnabled: false }), lower)
+    assert.equal(map.skiSlopes?.runs.length, 10)
   })
 
   it('starts high, ends low, and links every run to its hubs', () => {
@@ -345,5 +357,48 @@ describe('terrain without runs', () => {
     )
     assert.equal(plain.skiSlopes, undefined)
     assert.deepEqual(edited.data, plain.data)
+  })
+})
+
+describe('ski slopes beside water', () => {
+  const wet = (edit: Partial<ShapingParams> = {}, seed = 1234) =>
+    resortParams({ waterEnabled: true, ...edit }, 1025, seed)
+
+  it('keep every rule and never change a lake or river bed', () => {
+    for (const params of [wet({ waterRivers: 1 }, 42), wet({ worldHeight: DEFAULT_WORLD_HEIGHT })]) {
+      const dry = generateHeightmap({ ...params, skiSlopesEnabled: false })
+      const map = generateHeightmap(params)
+      assertRules(map, dry, params)
+      assert.ok(map.skiSlopes && map.skiSlopes.runs.length >= 4)
+      assert.deepEqual(map.water, dry.water)
+      const { water, width, data } = map
+      assert.ok(water)
+      const samples = (width - 1) / water.columns
+      for (let i = 0; i < data.length; i++) {
+        const row = Math.min(water.columns - 1, Math.floor(Math.floor(i / width) / samples))
+        const column = Math.min(water.columns - 1, Math.floor((i % width) / samples))
+        const lake = water.lakes[water.cells[row * water.columns + column] - 1]
+        if (lake !== undefined && dry.data[i] < lake.level) assert.equal(data[i], dry.data[i])
+      }
+      for (const { x, y } of water.rivers.flatMap(({ points }) => points)) {
+        const i = Math.round(y * (width - 1)) * width + Math.round(x * (width - 1))
+        assert.equal(data[i], dry.data[i])
+      }
+    }
+  })
+
+  it('refuse a hub placed in a lake and say so', () => {
+    const lake = generateHeightmap(wet({ skiSlopesEnabled: false })).water?.lakes[0]
+    assert.ok(lake)
+    const hub: SkiManualHub = { id: 'wet', kind: 'bottom', x: lake.x, y: lake.y }
+    const { skiSlopes } = generateHeightmap(wet({ skiHubMode: 'hybrid', skiManualHubs: [hub] }))
+    assert.ok(skiSlopes && skiSlopes.runs.length > 0)
+    assert.ok(skiSlopes.runs.every(({ bottomHubId }) => bottomHubId !== 'wet'))
+    const issues = skiSlopes.diagnostics?.issues.filter(({ hubId }) => hubId === 'wet')
+    assert.deepEqual(issues?.map(({ code }) => code), ['hub_in_water'])
+
+    const only = generateHeightmap(wet({ skiHubMode: 'manual', skiManualHubs: [hub] })).skiSlopes
+    assert.equal(only?.runs.length, 0)
+    assert.ok(only?.diagnostics?.issues.some(({ message }) => message.includes('away from water')))
   })
 })

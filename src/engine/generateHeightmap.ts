@@ -1,4 +1,10 @@
-import type { Heightmap, SkiSlopesData, TerrainParams, TerrainTile } from '../types/terrain.ts'
+import type {
+  Heightmap,
+  SkiSlopesData,
+  TerrainParams,
+  TerrainTile,
+  WaterData,
+} from '../types/terrain.ts'
 import { applySkiSlopes, countRequestedRuns } from './generateSkiSlopes.ts'
 import { softenMountains } from './softenMountains.ts'
 import { MAX_TOTAL_RUNS, SKI_RANGES } from './skiRules.ts'
@@ -28,6 +34,7 @@ import {
 } from './tileEdges.ts'
 import type { MapEdges } from './tileEdges.ts'
 import { easeHeight, isCentreTile, isTileIndex, TILE_REACH, TILES_PER_SIDE } from './tiles.ts'
+import { applyWater, WATER_RANGES } from './water.ts'
 import { getMapSizeMeters, MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './worldScale.ts'
 
 const EPSILON = 1e-12
@@ -166,6 +173,13 @@ function validateParams(params: TerrainParams): void {
   assertRange('coastJaggedness', params.coastJaggedness, 0, 1)
   assertRange('coastalShelfWidth', params.coastalShelfWidth, 0, 0.5)
   assertRange('edgeFlatten', params.edgeFlatten, 0, 1)
+
+  if (typeof params.waterEnabled !== 'boolean') {
+    throw new RangeError('waterEnabled must be a boolean.')
+  }
+  for (const name of ['waterRivers', 'waterLakes', 'waterRiverWidth'] as const) {
+    assertRange(name, params[name], WATER_RANGES[name][0], WATER_RANGES[name][1])
+  }
 
   if (typeof params.skiSlopesEnabled !== 'boolean') {
     throw new RangeError('skiSlopesEnabled must be a boolean.')
@@ -395,7 +409,7 @@ export interface GenerateTerrainOptions {
    * The finished terrain without ski runs, from settings with the same
    * `terrainKey`. Only runs are added to it then, in place.
    */
-  withoutRuns?: { data: Float32Array; centre: CentreRecord }
+  withoutRuns?: { data: Float32Array; centre: CentreRecord; water?: WaterData }
   /** Return a copy of the terrain from before runs were added. */
   keepWithoutRuns?: boolean
 }
@@ -840,13 +854,15 @@ function finishNeighbour(
  *    `coastalShelfWidth`, and blend onto flat border land:
  *    `islandBorderHeight + height * mask`. Boundary rows and columns always
  *    equal `islandBorderHeight`.
- * 5. When `skiSlopesEnabled` is true, resolve lift hubs and winding ski runs,
+ * 5. When `edgeFlatten > 0`, smoothly blend the outer border band toward
+ *    `islandBorderHeight` (island mode) or `valleyFloor` (otherwise), pinning
+ *    the outermost row/column to that target at `edgeFlatten = 1`.
+ * 6. When `waterEnabled` is true, fill hollows with lakes and carve river beds
+ *    (see `water.ts`). The outermost samples never change.
+ * 7. When `skiSlopesEnabled` is true, resolve lift hubs and winding ski runs,
  *    carve/graded corridors into the terrain, and attach the run polylines and
  *    hubs as `skiSlopes` on the returned heightmap. Ski carving skips the
  *    outer border ring, and island-mode flat border land is left untouched.
- * 6. When `edgeFlatten > 0`, smoothly blend the outer border band toward
- *    `islandBorderHeight` (island mode) or `valleyFloor` (otherwise), pinning
- *    the outermost row/column to that target at `edgeFlatten = 1`.
  *
  * `tileX` and `tileY` choose a neighbour of the terrain instead. It continues
  * the same noise, uses the height range of the centre map, and has exactly the
@@ -875,7 +891,7 @@ export function generateTerrain(
 
   const { resolution } = params
   const tile: TerrainTile = { x: params.tileX ?? 0, y: params.tileY ?? 0 }
-  const { data, centre } = options.withoutRuns ?? makeTerrain(params, tile, options)
+  const { data, centre, water } = options.withoutRuns ?? makeTerrain(params, tile, options)
   if (data.length !== resolution * resolution) {
     throw new RangeError('withoutRuns must have the resolution of the terrain.')
   }
@@ -890,7 +906,7 @@ export function generateTerrain(
     const skiParams: TerrainParams = isCentreTile(tile)
       ? params
       : { ...params, skiHubMode: 'auto', skiManualHubs: [] }
-    skiSlopes = applySkiSlopes(data, resolution, skiParams, options.onSkiProgress)
+    skiSlopes = applySkiSlopes(data, resolution, skiParams, options.onSkiProgress, water)
   }
 
   const heightmap: Heightmap = {
@@ -901,15 +917,18 @@ export function generateTerrain(
   if (skiSlopes !== undefined) {
     heightmap.skiSlopes = skiSlopes
   }
+  if (water !== undefined) {
+    heightmap.water = water
+  }
   return withoutRuns === undefined ? { heightmap, centre } : { heightmap, centre, withoutRuns }
 }
 
-/** Everything up to edge flattening: the terrain that ski runs are added to. */
+/** Everything up to rivers and lakes: the terrain that ski runs are added to. */
 function makeTerrain(
   params: TerrainParams,
   tile: TerrainTile,
   { mapSize = getMapSizeMeters(params.resolution), samples, ...options }: GenerateTerrainOptions,
-): { data: Float32Array; centre: CentreRecord } {
+): { data: Float32Array; centre: CentreRecord; water?: WaterData } {
   const { resolution } = params
   const field = createTerrainField(params, mapSize)
   const sampleRaw = (area: SampleWindow) =>
@@ -942,7 +961,17 @@ function makeTerrain(
     const edgeTarget = params.islandMode ? params.islandBorderHeight : params.valleyFloor
     applyEdgeFlatten(data, resolution, params.edgeFlatten, edgeTarget)
   }
-  return { data, centre }
+  if (!params.waterEnabled) return { data, centre }
+
+  // --- Rivers and lakes ----------------------------------------------------
+  const map = {
+    data,
+    resolution,
+    size: mapSize,
+    heightScale: params.worldHeight,
+    sea: params.islandMode ? Math.fround(params.islandBorderHeight) : null,
+  }
+  return { data, centre, water: applyWater(map, params) }
 }
 
 /** The centre map up to softening, and what its neighbours need to know about it. */

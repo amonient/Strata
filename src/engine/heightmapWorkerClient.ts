@@ -1,4 +1,4 @@
-import type { Heightmap, TerrainParams } from '../types/terrain.ts'
+import type { Heightmap, TerrainParams, WaterData } from '../types/terrain.ts'
 import type { CentreRecord } from './generateHeightmap.ts'
 import { sampleInParallel } from './samplePool.ts'
 import { countHelpers, listSampleAreas } from './sampling.ts'
@@ -24,7 +24,12 @@ let latestCentre: { key: string; centre: CentreRecord } | null = null
  * make the mountains again. Without runs it is the very map on screen. Only the
  * latest is kept, because it takes 67 MB at 4097x4097.
  */
-let latestTerrain: { key: string; data: Float32Array; centre: CentreRecord } | null = null
+let latestTerrain: {
+  key: string
+  data: Float32Array
+  centre: CentreRecord
+  water?: WaterData
+} | null = null
 
 /** Make the small preview of the terrain and all its neighbours in a worker. */
 export function generateGridPreviewInWorker(
@@ -62,7 +67,11 @@ export async function generateHeightmapInWorker(
   const request: GenerateHeightmapRequest = { id: 1, params, kind: 'terrain' }
   const transfer: Transferable[] = []
   if (params.skiSlopesEnabled && latestTerrain?.key === key) {
-    request.withoutRuns = { data: latestTerrain.data, centre: latestTerrain.centre }
+    request.withoutRuns = {
+      data: latestTerrain.data,
+      centre: latestTerrain.centre,
+      water: latestTerrain.water,
+    }
   } else {
     if (latestCentre?.key === keyOfCentre) request.centre = latestCentre.centre
     const samples = await sampleWithHelpers(params, request.centre !== undefined, signal)
@@ -78,7 +87,7 @@ export async function generateHeightmapInWorker(
   if (centre !== undefined) {
     latestCentre = { key: keyOfCentre, centre }
     if (request.withoutRuns === undefined) {
-      latestTerrain = { key, data: withoutRuns ?? heightmap.data, centre }
+      latestTerrain = { key, data: withoutRuns ?? heightmap.data, centre, water: heightmap.water }
     }
   }
   return heightmap

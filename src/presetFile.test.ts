@@ -35,6 +35,10 @@ function sampleState(): PresetFileState {
       ...fractured.shaping,
       lowestSummit: 0.42,
       edgeFlatten: 0.65,
+      waterEnabled: true,
+      waterRivers: 0.8,
+      waterLakes: 0.15,
+      waterRiverWidth: 1.75,
       terraceEnabled: true,
       erosionIterations: 12,
       skiSlopesEnabled: true,
@@ -60,7 +64,7 @@ function sampleState(): PresetFileState {
     },
     forest: { enabled: true, cover: 0.35, maxSlope: 40, treeLine: 0.55, pisteClearance: 18 },
     exportSettings: { byteOrder: 'big', flipY: false },
-    preview: { kind: '3d', mode: 'grayscale', terrainHeightScale: 0.75 },
+    preview: { kind: '3d', mode: 'grayscale', terrainHeightScale: 0.75, detail: 1025 },
   }
 }
 
@@ -80,6 +84,7 @@ describe('preset file serialization', () => {
       kind: '3d',
       mode: 'grayscale',
       terrainHeightScale: 0.75,
+      detail: 1025,
     })
 
     const parsed = parsePresetJson(text)
@@ -282,7 +287,8 @@ describe('preset file parsing and validation', () => {
   it('gives settings an older file does not know their default without an issue', () => {
     const document = createPresetDocument(sampleState())
     const old: Record<string, unknown> = { ...document.shaping }
-    for (const key of ['lowestSummit', 'skiSteepStep', 'skiNarrowRuns', 'softenMountains']) {
+    const newer = ['lowestSummit', 'skiSteepStep', 'skiNarrowRuns', 'softenMountains']
+    for (const key of [...newer, 'waterEnabled', 'waterRivers', 'waterLakes', 'waterRiverWidth']) {
       delete old[key]
     }
     const { state, issues } = parsePresetJson(JSON.stringify({ ...document, shaping: old }))
@@ -291,6 +297,30 @@ describe('preset file parsing and validation', () => {
     assert.equal(state.shaping.skiSteepStep, 2)
     assert.equal(state.shaping.skiNarrowRuns, true)
     assert.equal(state.shaping.softenMountains, false)
+    assert.equal(state.shaping.waterEnabled, false)
+    assert.equal(state.shaping.waterRivers, 0.5)
+  })
+
+  it('takes the default 3D detail where it is missing, and reports a wrong one', () => {
+    const document = createPresetDocument(sampleState())
+    const { detail: _, ...older } = document.preview
+    const old = parsePresetJson(JSON.stringify({ ...document, preview: older }))
+    assert.deepEqual([old.state.preview.detail, old.issues], [128, []])
+    const wrong = parsePresetJson(JSON.stringify({ ...document, preview: { ...older, detail: 2049 } }))
+    assert.deepEqual([wrong.state.preview.detail, wrong.issues], [128, ['preview.detail']])
+  })
+
+  it('replaces invalid water settings and reports them', () => {
+    const document = createPresetDocument(sampleState())
+    const shaping = { ...document.shaping, waterEnabled: 'yes', waterLakes: 2, waterRiverWidth: 0.1 }
+    const { state, issues } = parsePresetJson(JSON.stringify({ ...document, shaping }))
+    assert.deepEqual(issues, [
+      'shaping.waterEnabled',
+      'shaping.waterLakes',
+      'shaping.waterRiverWidth',
+    ])
+    assert.equal(state.shaping.waterEnabled, false)
+    assert.equal(state.shaping.waterRivers, 0.8)
   })
 
   it('falls back cleanly for unsupported resolutions, wrong types, and missing groups', () => {
@@ -538,7 +568,7 @@ describe('preset file parsing and validation', () => {
         { id: 'b', kind: 'bottom', x: 1, y: 1 },
       ],
     }
-    state.preview = { kind: '3d', mode: 'hillshade', terrainHeightScale: 1 }
+    state.preview = { kind: '3d', mode: 'hillshade', terrainHeightScale: 1, detail: 513 }
 
     const parsed = parsePresetJson(serializePresetJson(state))
     assert.deepEqual(parsed.issues, [])

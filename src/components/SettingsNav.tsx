@@ -5,6 +5,7 @@ export const SETTINGS_GROUPS = [
   { id: 'coast', label: 'Coast' },
   { id: 'erosion', label: 'Erosion' },
   { id: 'edges', label: 'Edges' },
+  { id: 'water', label: 'Rivers and lakes' },
   { id: 'ski', label: 'Ski runs' },
   { id: 'forest', label: 'Forest' },
 ] as const

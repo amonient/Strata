@@ -8,12 +8,14 @@ import type { TerrainParams } from '../types/terrain.ts'
 export function terrainKey(params: TerrainParams): string {
   const { worldHeight, byteOrder: _byteOrder, flipY: _flipY, ...rest } = params
   const relevant = Object.entries(rest).filter(([name]) => !name.startsWith('ski'))
-  // Without ski runs, only softening depends on the real height.
-  if (params.softenMountains) relevant.push(['worldHeight', worldHeight])
+  // Without ski runs, only softening and water depend on the real height.
+  if (params.softenMountains || params.waterEnabled) relevant.push(['worldHeight', worldHeight])
   return JSON.stringify(Object.fromEntries(relevant))
 }
 
 /** Identifies what a `CentreRecord` was made from; the same for all neighbours. */
 export function centreKey(params: TerrainParams): string {
-  return terrainKey({ ...params, tileX: 0, tileY: 0, edgeFlatten: 0 })
+  // Its record is made before the edges are flattened and before there is water.
+  const water = { waterEnabled: false, waterRivers: 0, waterLakes: 0, waterRiverWidth: 1 }
+  return terrainKey({ ...params, ...water, tileX: 0, tileY: 0, edgeFlatten: 0 })
 }

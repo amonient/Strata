@@ -89,23 +89,24 @@ The terrain fills the window. Pick a group of settings on the left and change it
    - **Coast**: turns the terrain into an island on flat land or water.
    - **Erosion**: lets loose rock slide down steep slopes.
    - **Edges**: levels the outer edge to meet flat land.
-4. **Ski runs.** Set how many easy, intermediate and hard runs you want. Each run is checked against limits for gradient, turns, side tilt and spacing. If some do not fit, the panel says why; **Soften mountains for skiing** often helps. Strata picks the lift hubs, or press **Add top hub** or **Add bottom hub** and click the map to place your own.
-5. **Forest.** Marks where trees can grow, away from runs, steep slopes and high ground. The terrain itself never changes.
-6. **Look around.** Switch between **3D**, **Map** and **Heights**. In 3D, drag to turn, scroll to zoom, and right-drag or Shift-drag to move. Ski runs and forests are drawn on the map.
-7. **Neighbours.** The small map in the corner shows your terrain in the centre and what lies around it. Click a cell to make that neighbour at full size. Edges match exactly, so terrains join in Unity without seams. Ski runs stay within their own terrain.
-8. **Export.** **Save terrain** saves the `.raw` file, and **Save ski and forest data** saves the runs, lift hubs and forests as JSON with the same name. The panel lists every value to enter in Unity, including the position of a neighbour. Byte order and row order are under **File options**.
+4. **Rivers and lakes.** Fills hollows with lakes and cuts shallow river beds. Rivers rise from small lakes. Rivers end in a lake before they reach a neighbouring terrain, or run into the sea with **Coast** on. Ski runs and forests keep clear of them.
+5. **Ski runs.** Set how many easy, intermediate and hard runs you want. Each run is checked against limits for gradient, turns, side tilt and spacing. If some do not fit, the panel says why; **Soften mountains for skiing** often helps. Strata picks the lift hubs, or press **Add top hub** or **Add bottom hub** and click the map to place your own.
+6. **Forest.** Marks where trees can grow, away from runs, steep slopes and high ground. The terrain itself never changes.
+7. **Look around.** Switch between **3D**, **Map** and **Heights**. In 3D, drag to turn, scroll to zoom, and right-drag or Shift-drag to move. **Detail** makes the 3D view finer, up to 1025 × 1025; while you turn a fine view it is drawn more coarsely. Ski runs, lift hubs, forests and water are drawn in every view.
+8. **Neighbours.** The small map in the corner shows your terrain in the centre and what lies around it. Click a cell to make that neighbour at full size. Edges match exactly, so terrains join in Unity without seams. Ski runs stay within their own terrain.
+9. **Export.** **Save terrain** saves the `.raw` file, and **Save ski, forest and water data** saves the runs, lift hubs, forests, rivers and lakes as JSON with the same name. The panel lists every value to enter in Unity, including the position of a neighbour. Byte order and row order are under **File options**.
 
 The same settings and seed always make the same terrain. Rarely needed settings are under **Advanced** in each group.
 
-## Ski runs and forests in Unity
+## Ski runs, forests and water in Unity
 
-[`unity/SkiRunGizmos.cs`](unity/SkiRunGizmos.cs) draws the exported ski runs, lift hubs and forest areas on your terrain as gizmos.
+[`unity/SkiRunGizmos.cs`](unity/SkiRunGizmos.cs) draws the exported ski runs, lift hubs, forest areas, rivers and lakes on your terrain as gizmos.
 
 1. Copy the file into your project's `Assets` folder. If you already have an older `SkiRunGizmos.cs`, replace it with this one in the same place; your scenes keep their settings.
 2. Import the `.raw` file into a terrain, and put the matching `.json` file into `Assets`.
 3. Add **Ski Run Gizmos** to the terrain and drag the `.json` file onto **Ski Data**. Turn on **Gizmos** in the Scene view if nothing shows.
 
-The Inspector can hide the runs, the forests, or just the forest fill or outline, and sets the forest color. If ground shows through the forest layer, raise **Forest Lift**. **Check Heights** in the component's menu compares the file with the terrain. Your own scripts can call `IsForest(worldPosition)`, for example to place trees.
+The Inspector can hide the runs, the forests, or just the forest fill or outline, and sets the forest color. If ground shows through the forest layer, raise **Forest Lift**. **Check Heights** in the component's menu compares the file with the terrain. **Show Water** and **Water Color** do the same for rivers and lakes. Your own scripts can call `IsForest(worldPosition)`, for example to place trees, and `IsWater(worldPosition)`.
 
 ## Engine
 
@@ -134,13 +135,14 @@ import {
 - `tileX` and `tileY` (`-2` to `2`, default `0`) make a neighbour of the terrain instead, counted to the east and south. `generateGridPreview(params)` in `tilePreview.ts` returns a small heightmap of the whole 5×5 grid.
 - `generateHeightmapInWorker(params, signal?)` runs the same generator in a dedicated module Web Worker, transfers the resulting buffer, and supports cancellation through an `AbortSignal`.
 - `encodeRawHeightmap(heightmap, options?)` produces a headerless 16-bit little- or big-endian RAW `ArrayBuffer` (defaults: Unity-ready little-endian, bottom-to-top rows). `downloadRawHeightmap` encodes and downloads a file named like `mountain_2049x2049_seed-1234.raw`, or `mountain_2049x2049_seed-1234_tile-e2-n1.raw` for the neighbour two tiles east and one north.
+- `applyWater(map, settings)` in `water.ts` carves rivers and lakes into a finished terrain and describes them.
 - `measureForestGround(heightmap, options)` and `placeForests(ground, settings)` in `forests.ts` find the forest areas of a finished terrain.
-- `createSkiDataDocument(heightmap, worldHeight, forest?)` in `exportSkiData.ts` describes the ski runs, lift hubs and forest areas in Unity terrain space; `downloadSkiData` saves them as `mountain_2049x2049_seed-1234.json`.
+- `createSkiDataDocument(heightmap, worldHeight, forest?)` in `exportSkiData.ts` describes the ski runs, lift hubs, forest areas and water in Unity terrain space; `downloadSkiData` saves them as `mountain_2049x2049_seed-1234.json`.
 - `renderPreview(canvas, heightmap, options?)` draws a fast grayscale or directional hillshade `ImageData` preview, area-downsampling large maps to the canvas size. `resampleHeightmap(heightmap, width, height)` exposes that same area-average/bilinear resampling for other previews.
-- `createTerrain3DField(heightmap)` downsamples a heightmap to at most 128 × 128, `createTerrain3DMesh(field, { terrainHeightScale })` builds a pre-lit flat-shaded triangle mesh with vertical relief as a fraction of terrain width, and `renderTerrain3D(canvas, mesh, view, options?)` software-rasterizes it on a plain 2D canvas with orbit (`yaw`, `pitch`), `zoom`, and `panX`/`panY` camera state plus cached frame buffers. `renderTerrain3DPixels(mesh, view, width, height)` is the DOM-free core.
+- `createTerrain3DField(heightmap)` downsamples a heightmap to at most 128 × 128 (or the size passed second, up to 1025 in the app), `createTerrain3DMesh(field, { terrainHeightScale })` builds a pre-lit flat-shaded triangle mesh with vertical relief as a fraction of terrain width, and `renderTerrain3D(canvas, mesh, view, options?)` software-rasterizes it on a plain 2D canvas with orbit (`yaw`, `pitch`), `zoom`, and `panX`/`panY` camera state plus cached frame buffers. `renderTerrain3DPixels(mesh, view, width, height)` is the DOM-free core.
 - `generateSkiSlopes.ts` exports `applySkiSlopes` and `countRequestedRuns`, and `skiOverlay.ts` provides `renderSkiOverlay`, difficulty colors, and normalized/pointer coordinate mapping for the 2D preview.
 - `src/presets.ts` holds the starter presets and pure UI helpers (`parseSeedInput`, `buildTerrainParams`, `findMatchingPresetId`); `src/presetFile.ts` handles versioned JSON preset documents (`serializePresetJson`, `parsePresetJson`, `downloadPresetJson`) with per-field fallback validation; `src/components/` contains the UI panels and controls built on those helpers, while `src/App.tsx` coordinates state, worker generation, preview, ski hub placement, preset files, and export.
 
-For Unity, use **Import Raw** with Depth **16 Bit**, the matching resolution, Byte Order **Windows** for the default export, Flip Vertically **Off**, and set Terrain Width/Length/Height in metres to the values shown in the app (for example 4000 m × 4000 m, 1500 m tall for a 1025 map). **Flip rows for Unity** is on by default, so Unity's Flip Vertically should stay off; if you turn it off in the app, turn Flip Vertically on in Unity.
+For Unity, use **Import Raw** with Depth **16 Bit**, the matching resolution, Byte Order **Windows** for the default export, Flip Vertically **Off**, and set Terrain Width/Length/Height in metres to the values shown in the app (for example 4000 m × 4000 m, 600 m tall for a 1025 map). **Flip rows for Unity** is on by default, so Unity's Flip Vertically should stay off; if you turn it off in the app, turn Flip Vertically on in Unity.
 
 See [AGENTS.md](./AGENTS.md) for the project structure, core data types, heightmap and shaping conventions, and export/preview/worker rules.

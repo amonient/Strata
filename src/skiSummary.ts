@@ -45,7 +45,9 @@ export function summarizeSkiRuns(
       else known.count++
     } else {
       const hub = code === 'hub_unused' ? hubs.find(({ id }) => id === hubId) : undefined
-      if (hub === undefined) reasons.push(message)
+      if (hub === undefined) {
+        if (!reasons.includes(message)) reasons.push(message)
+      }
       else unusedHubs[hub.kind]++
     }
   }
@@ -65,7 +67,7 @@ export function summarizeSkiRuns(
       ? 'No ski runs could be made on this terrain.'
       : runs.length < requested
         ? `${runs.length} of ${requested} requested runs fit this terrain.`
-        : unusedHubs.top + unusedHubs.bottom > 0
+        : unusedHubs.top + unusedHubs.bottom > 0 || issues.some(({ code }) => code === 'hub_in_water')
           ? 'All requested runs were made, but not every hub is used.'
           : null
   const tips: string[] = []
@@ -85,6 +87,9 @@ export function summarizeSkiRuns(
         'A lower Tallest Summit makes the slopes gentler, and a larger map gives runs more room.',
       )
     }
+  }
+  if (runs.length < requested && issues.some(({ code }) => code === 'water')) {
+    tips.push('Fewer or narrower rivers leave more room for runs.')
   }
   const tip = tips.length > 0 ? tips.join(' ') : null
   return { made, headline, reasons, tip }

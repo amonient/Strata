@@ -32,7 +32,7 @@ Reuse what works. Replacing a ski module is fine if it is the simpler route.
   | 4097 | 16,000 m |
 
 - The rule applies to custom resolutions too. Derive the size automatically and show it in the UI. Old preset files that store a width or depth still load, and the stored values are ignored.
-- Terrain height (normalised height 1) defaults to 1500 m and stays configurable. The UI calls it "Tallest summit".
+- Terrain height (normalised height 1) defaults to 600 m and stays configurable. The UI calls it "Tallest summit". The terrain figures and acceptance targets below are measured at 1500 m, unless they name another height.
 - Every distance, angle, width and radius is calculated in metres.
 - The Unity import card must show the derived width, depth and height.
 - 2049 is the main target. 1025 must work with fewer runs. Smaller maps may produce no runs, with a plain explanation.
@@ -122,6 +122,16 @@ The natural slope itself may step more than 1 m per pixel. That is expected.
 
 If a route cannot meet the gradient and both blending rules, find another route. Never break a rule to force a run through.
 
+## Water
+
+Rivers and lakes are optional and off by default. With them on:
+
+- No piste comes within 10 m of a river, a lake or the sea, measured from the edge of the piste, and no lift hub within 30 m.
+- Runs never cross water, not even small streams.
+- Blending never changes a lake or a river bed. The terrain with its rivers and lakes counts as the original terrain in the blending rules above.
+- A lift hub placed by hand in or beside water is not used, and the UI says so.
+- The acceptance targets are the same with water on.
+
 ## Refusing and succeeding
 
 - Every check runs on the final heightmap, after all later passes (including edge flattening).
@@ -130,7 +140,7 @@ If a route cannot meet the gradient and both blending rules, find another route.
 
 ## Acceptance targets
 
-With the Ski Resort preset and default settings, for seeds 1, 42 and 1234:
+With the Ski Resort preset at 1500 m high and otherwise default settings, for seeds 1, 42 and 1234:
 
 - At 2049: at least 8 of 10 runs, at least one of each difficulty.
 - At 1025: at least 4 runs.

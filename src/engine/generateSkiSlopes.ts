@@ -6,10 +6,11 @@ import type {
   SkiRun,
   SkiSlopesData,
   TerrainParams,
+  WaterData,
 } from '../types/terrain.ts'
 import { BLEND_REACH, fadeChange, FIXED, limitChange, SHOULDER } from './skiBlending.ts'
 import type { PixelWindow, StepLimits } from './skiBlending.ts'
-import { checkSeparation, checkShape, checkSurface, checkWidths } from './skiChecks.ts'
+import { checkSeparation, checkShape, checkSurface, checkWater, checkWidths } from './skiChecks.ts'
 import type { RunFigures, SkiProblem } from './skiChecks.ts'
 import { gradeProfile, resamplePath, smoothAlong } from './skiProfile.ts'
 import {
@@ -24,14 +25,17 @@ import type { HubSurface, PlannedRoute, RouteEnd, RouteGrid } from './skiRouting
 import {
   getSkiLimits,
   HUB_ALLOWANCE,
+  HUB_WATER_GAP,
   MAX_WIDTH_CHANGE,
   MERGE_RADIUS,
   sampleElevation,
   SKI_GRADIENTS,
   slopeOf,
   STEEP_GROUND_STEP,
+  WATER_GAP,
 } from './skiRules.ts'
 import type { SkiLimits, SkiMap, SkiPath } from './skiRules.ts'
+import { createWaterGround } from './waterGround.ts'
 import { getMapSizeMeters } from './worldScale.ts'
 
 /** Order in which difficulties take turns, so none is left with only scraps. */
@@ -307,12 +311,15 @@ class SlopeBuilder {
   // Runs are numbered from 1, so `MAX_TOTAL_RUNS` has to stay below 256.
   private readonly owner: Uint8Array
   private readonly roles: Uint8Array
-  private readonly water: number | null
+  private readonly sea: number | null
+  /** 1 on samples of rivers and lakes, or null without any. */
+  private readonly kept: Uint8Array | null
 
-  constructor(map: SkiMap, limits: SkiLimits, water: number | null) {
+  constructor(map: SkiMap, limits: SkiLimits, sea: number | null, kept: Uint8Array | null) {
     this.map = map
     this.limits = limits
-    this.water = water
+    this.sea = sea
+    this.kept = kept
     this.final = { ...map, data: map.data.slice() }
     this.change = new Float32Array(map.data.length)
     this.wanted = new Float32Array(map.data.length)
@@ -321,7 +328,10 @@ class SlopeBuilder {
   }
 
   isWater(index: number): boolean {
-    return this.water !== null && this.map.data[index] === this.water
+    return (
+      (this.sea !== null && this.map.data[index] === this.sea) ||
+      (this.kept !== null && this.kept[index] === 1)
+    )
   }
 
   ownerAt(x: number, y: number): number {
@@ -741,6 +751,7 @@ export function applySkiSlopes(
   resolution: number,
   params: TerrainParams,
   onProgress?: (done: number, total: number) => void,
+  water?: WaterData,
 ): SkiSlopesData {
   const issues: SkiDiagnosticIssue[] = []
   const requests = listRequests(params)
@@ -762,7 +773,7 @@ export function applySkiSlopes(
     issues.push({ code: 'no_mountain', message: `A ${size} m map is too small for a ski run.` })
     return finish()
   }
-  const water = params.islandMode ? Math.fround(params.islandBorderHeight) : null
+  const sea = params.islandMode ? Math.fround(params.islandBorderHeight) : null
   const grid = createRouteGrid(map)
   const relief = measureRelief(grid)
   if (relief.range < MIN_RELIEF) {
@@ -775,11 +786,21 @@ export function applySkiSlopes(
 
   const { count, spacing } = grid
   const access = new Uint16Array(count * count)
-  if (water !== null) {
+  if (sea !== null) {
     for (let i = 0; i < access.length; i++) {
       const row = Math.min(resolution - 1, Math.round((Math.floor(i / count) * spacing) / map.cell))
       const column = Math.min(resolution - 1, Math.round(((i % count) * spacing) / map.cell))
-      if (data[row * resolution + column] <= water + 0.002) access[i] = ACCESS_BLOCKED
+      if (data[row * resolution + column] <= sea + 0.002) access[i] = ACCESS_BLOCKED
+    }
+  }
+  const waterGround =
+    water === undefined ? null : createWaterGround(data, resolution, size, water)
+  if (waterGround !== null) {
+    // With some room for smoothing the route.
+    const gap = Math.max(limits.width / 2 + WATER_GAP, HUB_WATER_GAP) + 4
+    for (let i = 0; i < access.length; i++) {
+      const distance = waterGround.distanceTo((i % count) * spacing, Math.floor(i / count) * spacing)
+      if (distance < gap) access[i] = ACCESS_BLOCKED
     }
   }
   const nodeAt = (x: number, y: number) =>
@@ -815,15 +836,25 @@ export function applySkiSlopes(
   for (const hub of manual) {
     addHub(hub.kind, 'manual', hub.x * size, hub.y * size, hub.id)
   }
+  const inWater = new Set<Hub>()
+  for (const hub of hubs) {
+    if (waterGround === null || waterGround.distanceTo(hub.px, hub.py) >= HUB_WATER_GAP + 1) continue
+    inWater.add(hub)
+    issues.push({
+      code: 'hub_in_water',
+      hubId: hub.id,
+      message: `A ${hub.kind} hub is in water or less than ${HUB_WATER_GAP} m from it. Place it further away.`,
+    })
+  }
   const useAuto = params.skiHubMode !== 'manual'
   if (!useAuto) {
     const missing = (['top', 'bottom'] as const).filter(
-      (kind) => !hubs.some((hub) => hub.kind === kind),
+      (kind) => !hubs.some((hub) => hub.kind === kind && !inWater.has(hub)),
     )
     if (missing.length > 0) {
       issues.push({
         code: 'no_hubs',
-        message: `Manual mode needs at least one ${missing.join(' and one ')} hub.`,
+        message: `Manual mode needs at least one ${missing.join(' and one ')} hub${inWater.size > 0 ? ' away from water' : ''}.`,
       })
       return finish()
     }
@@ -834,7 +865,9 @@ export function applySkiSlopes(
     : []
   const tops = createTops(
     [
-      ...hubs.filter((hub) => hub.kind === 'top').map((hub) => ({ px: hub.px, py: hub.py, hub })),
+      ...hubs
+        .filter((hub) => hub.kind === 'top' && !inWater.has(hub))
+        .map((hub) => ({ px: hub.px, py: hub.py, hub })),
       ...spots.map((spot) => ({ ...spot, hub: null })),
     ],
     (x, y) => sampleGrid(grid, grid.heights, x, y),
@@ -844,7 +877,7 @@ export function applySkiSlopes(
     return finish()
   }
 
-  const builder = new SlopeBuilder(map, limits, water)
+  const builder = new SlopeBuilder(map, limits, sea, waterGround?.kept ?? null)
   const planner = createRoutePlanner(map, grid, limits)
   /** Why each top was given up, per difficulty; `null` when no route was found. */
   const failures: Record<SkiDifficulty, Map<string, { problem: SkiProblem | null; count: number }>> =
@@ -896,7 +929,7 @@ export function applySkiSlopes(
     const ends: RouteEnd[] = []
     const endHubs: Hub[] = []
     for (const hub of hubs) {
-      if (hub.kind !== 'bottom') continue
+      if (hub.kind !== 'bottom' || inWater.has(hub)) continue
       endHubs.push(hub)
       const ground = sampleGrid(grid, grid.heights, hub.px, hub.py)
       const above = Math.max(0, ground - sampleGrid(grid, relief.valley, hub.px, hub.py))
@@ -914,7 +947,8 @@ export function applySkiSlopes(
       sampleGrid(grid, grid.heights, top.px, top.py) - relief.base
     const isLow = (top: Top) =>
       top.hub?.source !== 'manual' && heightOf(top) < relief.range * TOP_RELIEF_SHARE
-    const isWaiting = (hub: Hub | null) => hub?.source === 'manual' && hub.uses === 0
+    const isWaiting = (hub: Hub | null) =>
+      hub?.source === 'manual' && hub.uses === 0 && !inWater.has(hub)
     const rank = (top: Top) => {
       return (
         heightOf(top) -
@@ -1091,6 +1125,11 @@ export function applySkiSlopes(
     const graded = gradePiste(builder, path, difficulty, limits)
     if ('code' in graded) return fail(graded)
 
+    if (waterGround !== null) {
+      const wet = checkWater(path, graded.widths, waterGround.distanceTo)
+      if (wet !== null) return fail(wet)
+    }
+
     const id = accepted.length + 1
     const area = builder.windowAround(path)
     const undo = builder.save(area)
@@ -1180,7 +1219,7 @@ export function applySkiSlopes(
     }
   }
   for (const hub of hubs) {
-    if (hub.source === 'manual' && hub.uses === 0) {
+    if (hub.source === 'manual' && hub.uses === 0 && !inWater.has(hub)) {
       issues.push({
         code: 'hub_unused',
         hubId: hub.id,

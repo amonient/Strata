@@ -21,7 +21,7 @@ const EVERYWHERE: ForestSettings = {
 function presetParams(id: string, resolution: number, changes: Partial<TerrainParams> = {}) {
   const preset = TERRAIN_PRESETS.find((candidate) => candidate.id === id)
   assert.ok(preset)
-  return { ...buildTerrainParams(preset.shaping, resolution, 1234), ...changes }
+  return { ...buildTerrainParams(preset.shaping, resolution, 1234), worldHeight: 1500, ...changes }
 }
 
 function groundOf(heightmap: Heightmap, params: TerrainParams) {
@@ -386,5 +386,49 @@ describe('forest preview', () => {
       assert.ok(pixels[channel] < 200 && pixels[channel] > FOREST_OVERLAY_RGB[channel])
     }
     assert.ok(pixels.subarray(3).every((value) => value === 200))
+  })
+})
+
+describe('forests beside water', () => {
+  it('stay at least 5 m away from every river, lake and sea', () => {
+    for (const [id, resolution] of [['ski-resort', 1025], ['fractured-island-crags', 513]] as const) {
+      const params = presetParams(id, resolution, { waterEnabled: true, waterRivers: 1 })
+      const heightmap = generateHeightmap(params)
+      const { water, data } = heightmap
+      assert.ok(water)
+      const forest = placeForests(groundOf(heightmap, params), EVERYWHERE)
+      assert.ok(forest.share > 0.05)
+      const { cells, columns, cellSize } = forest
+      const spacing = (columns * cellSize) / (resolution - 1)
+      /** Fail if any forest cell reaches within `distance` metres of a place. */
+      const assertClear = (x: number, y: number, distance: number) => {
+        const from = (value: number) => Math.max(0, Math.floor((value - distance) / cellSize))
+        const to = (value: number) =>
+          Math.min(columns - 1, Math.floor((value + distance) / cellSize))
+        for (let row = from(y); row <= to(y); row++) {
+          for (let column = from(x); column <= to(x); column++) {
+            if (cells[row * columns + column] === 0) continue
+            const dx = Math.max(column * cellSize - x, 0, x - (column + 1) * cellSize)
+            const dy = Math.max(row * cellSize - y, 0, y - (row + 1) * cellSize)
+            const gap = Math.hypot(dx, dy)
+            assert.ok(gap >= distance - 1e-6, `${id}: forest ${gap} m from water at ${x}, ${y}`)
+          }
+        }
+      }
+      const samples = (resolution - 1) / water.columns
+      for (let i = 0; i < data.length; i++) {
+        const row = Math.floor(i / resolution)
+        const column = i % resolution
+        const place = (index: number) => Math.min(water.columns - 1, Math.floor(index / samples))
+        const lake = water.lakes[water.cells[place(row) * water.columns + place(column)] - 1]
+        if (data[i] === water.seaLevel || (lake !== undefined && data[i] < lake.level)) {
+          assertClear(column * spacing, row * spacing, 5)
+        }
+      }
+      const size = columns * cellSize
+      for (const { points } of water.rivers) {
+        for (const { x, y, width } of points) assertClear(x * size, y * size, width / 2 + 5)
+      }
+    }
   })
 })

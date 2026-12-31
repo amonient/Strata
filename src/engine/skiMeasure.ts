@@ -26,7 +26,12 @@ export const SKI_RULES = {
   maxRise: 0.5,
   hubAllowance: 40,
   gradientWindow: 30,
+  minWaterGap: 10,
+  minHubWaterGap: 30,
 } as const
+
+/** Tallest summit in metres at which the spec measures its terrain and run targets. */
+export const TARGET_WORLD_HEIGHT = 1500
 
 /** Ski Resort terrain targets from SKI_SPEC.md. */
 export const TERRAIN_RULES = {
@@ -63,6 +68,16 @@ export interface MeasuredMap {
   size: number
   /** Metres of elevation at height 1. */
   heightScale: number
+}
+
+/** Water in the form the generator returns it, with normalized positions and heights. */
+export interface MeasuredWater {
+  rivers: readonly { points: readonly { x: number; y: number; width: number }[] }[]
+  lakes: readonly { level: number }[]
+  /** Lake number per cell, counted from 1; 0 and unknown numbers hold no lake. */
+  cells: ArrayLike<number>
+  columns: number
+  seaLevel: number | null
 }
 
 /** A position in metres from the west and north edges. */
@@ -476,6 +491,66 @@ export function measureGap(
     }
   }
   return minimum
+}
+
+/** Lakes and the sea further than this from a run are not looked at, in metres. */
+const WATER_SEARCH = 70
+
+/**
+ * Smallest distance from the edges of a piste to any water, and from its two
+ * ends. Lakes and the sea reach half a sample past every sample under water.
+ */
+export function measureWaterGap(
+  map: MeasuredMap,
+  water: MeasuredWater,
+  points: readonly MapPoint[],
+  width: PisteWidth = SKI_RULES.pisteWidth,
+): { piste: number; ends: number } {
+  const { data, resolution, size } = map
+  const cell = size / (resolution - 1)
+  const isWet = (column: number, row: number) => {
+    const height = data[row * resolution + column]
+    if (height === water.seaLevel) return true
+    const place = (index: number) =>
+      Math.min(water.columns - 1, Math.floor((index / (resolution - 1)) * water.columns))
+    const lake = water.lakes[water.cells[place(row) * water.columns + place(column)] - 1]
+    return lake !== undefined && height < lake.level
+  }
+  const distanceFrom = (point: MapPoint) => {
+    let nearest = Infinity
+    for (const river of water.rivers) {
+      for (let i = 1; i < river.points.length; i++) {
+        const [a, b] = [river.points[i - 1], river.points[i]]
+        const { distance, t } = nearestOnSegment(
+          point,
+          { x: a.x * size, y: a.y * size },
+          { x: b.x * size, y: b.y * size },
+        )
+        nearest = Math.min(nearest, distance - (a.width + (b.width - a.width) * t) / 2)
+      }
+    }
+    const last = resolution - 1
+    const from = (metres: number) => Math.max(0, Math.ceil((metres - WATER_SEARCH) / cell))
+    const to = (metres: number) => Math.min(last, Math.floor((metres + WATER_SEARCH) / cell))
+    for (let row = from(point.y); row <= to(point.y); row++) {
+      for (let column = from(point.x); column <= to(point.x); column++) {
+        const distance = Math.hypot(column * cell - point.x, row * cell - point.y) - cell / 2
+        if (distance < nearest && isWet(column, row)) nearest = distance
+      }
+    }
+    return nearest
+  }
+  const path = createPath(points, width)
+  const count = Math.max(1, Math.ceil(path.length / SAMPLE_STEP))
+  let piste = Infinity
+  let ends = Infinity
+  for (let i = 0; i <= count; i++) {
+    const point = pointAt(path, (i / count) * path.length)
+    const distance = distanceFrom(point)
+    piste = Math.min(piste, distance - point.width / 2)
+    if (i === 0 || i === count) ends = Math.min(ends, distance)
+  }
+  return { piste, ends }
 }
 
 export interface Summit {

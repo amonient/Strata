@@ -182,7 +182,11 @@ describe('reusing the terrain when only ski settings change', () => {
     paramsFor('ski-resort', 257, { skiEasyRuns: 1, skiIntermediateRuns: 1, skiHardRuns: 0, ...edit }, tile)
 
   it('gives the same runs and heights as starting over', () => {
-    for (const edit of [{}, { softenMountains: true, edgeFlatten: 0.5 }]) {
+    for (const edit of [
+      {},
+      { softenMountains: true, edgeFlatten: 0.5 },
+      { waterEnabled: true },
+    ]) {
       const first = generateTerrain(resort(edit), { keepWithoutRuns: true })
       assert.ok(first.withoutRuns)
       const off = resort({ ...edit, skiSlopesEnabled: false })
@@ -192,7 +196,11 @@ describe('reusing the terrain when only ski settings change', () => {
       assert.equal(terrainKey(changed), terrainKey(resort(edit)))
       assert.equal(terrainKey(off), terrainKey(resort(edit)))
       const reused = generateTerrain(changed, {
-        withoutRuns: { data: first.withoutRuns, centre: first.centre },
+        withoutRuns: {
+          data: first.withoutRuns,
+          centre: first.centre,
+          water: first.heightmap.water,
+        },
       })
       assert.deepEqual(reused, generateTerrain(changed))
     }
@@ -210,11 +218,14 @@ describe('reusing the terrain when only ski settings change', () => {
     }
     const soft = resort({ softenMountains: true })
     assert.notEqual(terrainKey({ ...soft, worldHeight: 2000 }), terrainKey(soft))
+    const wet = resort({ waterEnabled: true })
+    assert.notEqual(terrainKey({ ...wet, worldHeight: 2000 }), terrainKey(wet))
   })
 
   it('knows the centre again from any neighbour', () => {
     assert.equal(centreKey(resort({}, { x: 2, y: 1 })), centreKey(resort()))
     assert.equal(centreKey(resort({ edgeFlatten: 1 })), centreKey(resort()))
+    assert.equal(centreKey(resort({ waterEnabled: true })), centreKey(resort()))
     assert.notEqual(centreKey(resort({ octaves: 3 })), centreKey(resort()))
   })
 })

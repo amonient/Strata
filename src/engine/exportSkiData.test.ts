@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { buildTerrainParams, TERRAIN_PRESETS } from '../presets.ts'
-import type { Heightmap, SkiHub, SkiSlopesData } from '../types/terrain.ts'
+import type { Heightmap, SkiHub, SkiSlopesData, WaterData } from '../types/terrain.ts'
 import { createRawFileName, encodeRawHeightmap, RAW_HEIGHT_MAX } from './exportRaw.ts'
 import {
   createSkiDataDocument,
@@ -9,6 +9,7 @@ import {
   downloadSkiData,
   hasSkiData,
 } from './exportSkiData.ts'
+import { SEA_CELL } from './water.ts'
 import { generateHeightmap } from './generateHeightmap.ts'
 
 const TOP: SkiHub = { id: 'top-1', kind: 'top', x: 0.25, y: 0.125, source: 'auto' }
@@ -135,7 +136,13 @@ describe('ski data elevations', () => {
     const resort = TERRAIN_PRESETS.find(({ id }) => id === 'ski-resort')
     assert.ok(resort)
     // One run of each difficulty keeps the test quick.
-    const shaping = { ...resort.shaping, skiEasyRuns: 1, skiIntermediateRuns: 1, skiHardRuns: 1 }
+    const shaping = {
+      ...resort.shaping,
+      worldHeight: 1500,
+      skiEasyRuns: 1,
+      skiIntermediateRuns: 1,
+      skiHardRuns: 1,
+    }
     const params = buildTerrainParams(shaping, 1025, 1234)
     const heightmap = generateHeightmap(params)
     const before = heightmap.data.slice()
@@ -223,5 +230,60 @@ describe('ski data file', () => {
       () => downloadSkiData(makeHeightmap(() => 0.5), { worldHeight: 1500 }),
       /browser environment/,
     )
+  })
+})
+
+describe('water in the ski data', () => {
+  const water: WaterData = {
+    rivers: [
+      {
+        id: 'river-1',
+        end: 'sea',
+        endId: null,
+        points: [
+          { x: 0.25, y: 0.5, width: 6, level: 0.5 },
+          { x: 0.5, y: 0.75, width: 8.25, level: 0.25 },
+        ],
+      },
+    ],
+    lakes: [{ id: 'lake-1', x: 0.6, y: 0.1, level: 0.5, area: 900.4 }],
+    cells: Uint16Array.from([0, 1, 1, 0, 0, 0, SEA_CELL, SEA_CELL, 0]),
+    columns: 3,
+    cellSize: 40,
+    seaLevel: 0.125,
+  }
+
+  it('is in metres, from the south-west corner', () => {
+    const map = { ...makeHeightmap(() => 0.5), skiSlopes: undefined, water }
+    assert.ok(hasSkiData(map))
+    const document = createSkiDataDocument(map, 1000)
+    assert.deepEqual([document.hubs, document.runs], [[], []])
+    assert.deepEqual(JSON.parse(JSON.stringify(document.water)), {
+      rivers: [
+        {
+          id: 'river-1',
+          endId: '',
+          points: [
+            { x: 30, y: 500, z: 60, width: 6 },
+            { x: 60, y: 250, z: 30, width: 8.25 },
+          ],
+        },
+      ],
+      lakes: [{ id: 'lake-1', level: 500, area: 900 }],
+      hasSea: true,
+      seaLevel: 125,
+      cellSize: 40,
+      columns: 3,
+      rows: 3,
+      // The southern row comes first.
+      runs: [0, 2, 5, 2],
+      kinds: [0, -1, 0, 1],
+    })
+  })
+
+  it('is left out when there is none', () => {
+    const none = { ...water, rivers: [], lakes: [] }
+    assert.equal('water' in createSkiDataDocument({ ...makeHeightmap(() => 0.5), water: none }, 1000), false)
+    assert.equal(hasSkiData({ ...makeHeightmap(() => 0.5), skiSlopes: undefined, water: none }), false)
   })
 })

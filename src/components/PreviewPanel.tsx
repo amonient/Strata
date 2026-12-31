@@ -10,20 +10,30 @@ import { renderPreview } from '../engine/renderPreview.ts'
 import type { PreviewMode } from '../engine/renderPreview.ts'
 import {
   createTerrain3DField,
+  createTerrain3DForest,
   createTerrain3DMesh,
+  createTerrain3DWater,
   DEFAULT_TERRAIN_3D_VIEW,
   getTerrain3DPanScale,
   normalizeTerrain3DView,
   renderTerrain3D,
-  TERRAIN_3D_MAX_GRID_SIZE,
+  MOVING_TERRAIN_3D_GRID_SIZE,
+  TERRAIN_3D_GRID_SIZES,
 } from '../engine/renderPreview3d.ts'
-import type { Terrain3DView } from '../engine/renderPreview3d.ts'
+import type { Terrain3DGridSize, Terrain3DMesh, Terrain3DView } from '../engine/renderPreview3d.ts'
 import {
   clientPointToNormalized,
   renderSkiOverlay,
   SKI_OVERLAY_COLORS,
 } from '../engine/skiOverlay.ts'
+import {
+  createWaterCover,
+  renderRivers,
+  renderWaterOverlay,
+  WATER_OVERLAY_COLOR,
+} from '../engine/waterOverlay.ts'
 import type { SkiProgress } from '../engine/workerProtocol.ts'
+import { getMapSizeMeters } from '../engine/worldScale.ts'
 import type { SkiSummary } from '../skiSummary.ts'
 import type { Heightmap, SkiHubKind } from '../types/terrain.ts'
 import { SegmentedControl } from './SegmentedControl.tsx'
@@ -41,8 +51,10 @@ const WHEEL_PAGE_PIXELS = 512
 const START_VIEW: Terrain3DView = { ...DEFAULT_TERRAIN_3D_VIEW, zoom: 1.12 }
 /** Most pixels to draw, so that the 3D view stays smooth on large, sharp screens. */
 const MAX_CANVAS_PIXELS = 1.6e6
-/** Map width in CSS pixels at which ski runs are drawn at their normal size. */
+/** Width of the map, or shorter side of the 3D view, in CSS pixels at which ski runs are drawn at their normal size. */
 const OVERLAY_MAP_WIDTH = 600
+/** Time after the last movement until the 3D view is drawn in full detail. */
+const SETTLE_MS = 180
 /** Below this width the view is laid out for a phone. */
 const COMPACT_WIDTH = 600
 
@@ -100,6 +112,9 @@ export interface PreviewPanelProps {
   onPreviewKindChange: (kind: PreviewKind) => void
   /** Height of the 3D terrain as a share of its width. */
   terrainHeightScale: number
+  /** Vertices along each edge of the 3D terrain. */
+  detail: Terrain3DGridSize
+  onDetailChange: (detail: Terrain3DGridSize) => void
   generating: boolean
   /** How far making the ski runs has come, or null before that starts. */
   skiProgress: SkiProgress | null
@@ -107,9 +122,9 @@ export interface PreviewPanelProps {
   skiSummary: SkiSummary | null
   /** Open the settings that explain missing runs. */
   onShowSkiSettings: () => void
-  /** Draw generated ski runs and hubs over the map when data is available. */
+  /** Draw generated ski runs and hubs over the terrain when data is available. */
   showSkiOverlay: boolean
-  /** Forest areas to draw over the map, or null when they are off. */
+  /** Forest areas to draw over the terrain, or null when they are off. */
   forest: ForestMap | null
   /** Active manual hub placement mode, or null when not placing. */
   hubPlacementMode: SkiHubKind | null
@@ -119,6 +134,21 @@ export interface PreviewPanelProps {
   children: ReactNode
 }
 
+function useTerrainMesh(
+  heightmap: Heightmap | null,
+  gridSize: Terrain3DGridSize,
+  terrainHeightScale: number,
+): Terrain3DMesh | null {
+  const field = useMemo(
+    () => (heightmap === null ? null : createTerrain3DField(heightmap, gridSize)),
+    [heightmap, gridSize],
+  )
+  return useMemo(
+    () => (field === null ? null : createTerrain3DMesh(field, { terrainHeightScale })),
+    [field, terrainHeightScale],
+  )
+}
+
 export function PreviewPanel({
   heightmap,
   mode,
@@ -126,6 +156,8 @@ export function PreviewPanel({
   previewKind,
   onPreviewKindChange,
   terrainHeightScale,
+  detail,
+  onDetailChange,
   generating,
   skiProgress,
   skiSummary,
@@ -142,6 +174,7 @@ export function PreviewPanel({
   const [size, setSize] = useState({ width: 0, height: 0 })
   const [renderError, setRenderError] = useState<string | null>(null)
   const [view, setView] = useState<Terrain3DView>(START_VIEW)
+  const [settledView, setSettledView] = useState(view)
 
   const is3d = previewKind === '3d'
   const frame = useMemo(() => placeCanvas(size.width, size.height, is3d), [size, is3d])
@@ -159,13 +192,34 @@ export function PreviewPanel({
 
   // Downsample once per heightmap; rebuilding the mesh only depends on the
   // preview grid and the height of the mountains, never on camera motion.
-  const field = useMemo(
-    () => (heightmap === null ? null : createTerrain3DField(heightmap, TERRAIN_3D_MAX_GRID_SIZE)),
+  const shown = is3d ? heightmap : null
+  const fullMesh = useTerrainMesh(shown, detail, terrainHeightScale)
+  // Fine meshes are too slow to turn, so a coarser one stands in meanwhile.
+  const movingMesh = useTerrainMesh(
+    detail > MOVING_TERRAIN_3D_GRID_SIZE ? shown : null,
+    MOVING_TERRAIN_3D_GRID_SIZE,
+    terrainHeightScale,
+  )
+  const mesh = view === settledView ? fullMesh : (movingMesh ?? fullMesh)
+  useEffect(() => {
+    if (view === settledView) return
+    const timeout = window.setTimeout(() => setSettledView(view), SETTLE_MS)
+    return () => window.clearTimeout(timeout)
+  }, [view, settledView])
+  const water = heightmap?.water
+  const waterCover = useMemo(
+    () => (heightmap?.water === undefined ? null : createWaterCover(heightmap, heightmap.water)),
     [heightmap],
   )
-  const mesh = useMemo(
-    () => (field === null ? null : createTerrain3DMesh(field, { terrainHeightScale })),
-    [field, terrainHeightScale],
+  const tints = useMemo(
+    () =>
+      is3d
+        ? [
+            ...(forest === null ? [] : [createTerrain3DForest(forest)]),
+            ...(waterCover === null ? [] : [createTerrain3DWater(waterCover)]),
+          ]
+        : [],
+    [forest, waterCover, is3d],
   )
 
   // Turning the 3D view must not draw the map again, and the other way round.
@@ -196,17 +250,35 @@ export function PreviewPanel({
         if (forest !== null) {
           renderForestOverlay(canvas, forest)
         }
+        if (waterCover !== null && water !== undefined) {
+          renderWaterOverlay(canvas, waterCover)
+          renderRivers(canvas, water, heightmap.width, { scale: width / OVERLAY_MAP_WIDTH })
+        }
         if (showSkiOverlay && heightmap.skiSlopes !== undefined) {
           renderSkiOverlay(canvas, heightmap.skiSlopes, { scale: width / OVERLAY_MAP_WIDTH })
         }
       } else if (mesh !== null) {
-        renderTerrain3D(canvas, mesh, camera)
+        const project = renderTerrain3D(canvas, mesh, camera, { tints })
+        if (water !== undefined) {
+          renderRivers(canvas, water, heightmap.width, {
+            scale: Math.min(width, height) / OVERLAY_MAP_WIDTH,
+            // Roughly: the terrain is about as wide as the shorter side of the view.
+            pixelsPerMeter: (Math.min(width, height) * camera.zoom) / getMapSizeMeters(heightmap.width),
+            project,
+          })
+        }
+        if (showSkiOverlay && heightmap.skiSlopes !== undefined) {
+          renderSkiOverlay(canvas, heightmap.skiSlopes, {
+            scale: Math.min(width, height) / OVERLAY_MAP_WIDTH,
+            project,
+          })
+        }
       }
       setRenderError(null)
     } catch (error) {
       setRenderError(error instanceof Error ? error.message : String(error))
     }
-  }, [heightmap, mode, mesh, camera, showSkiOverlay, forest, frame, size])
+  }, [heightmap, mode, mesh, camera, showSkiOverlay, forest, water, waterCover, tints, frame, size])
 
   // React attaches wheel listeners passively, so use a native non-passive
   // listener to stop the page from scrolling while zooming the 3D preview.
@@ -415,18 +487,40 @@ export function PreviewPanel({
         {generating ? 'Making terrain' : 'Terrain ready'}
       </span>
 
-      {is3d && size.width >= COMPACT_WIDTH && (
-        <button
-          type="button"
-          onClick={resetView}
-          className={`absolute bottom-3.5 left-3.5 ${PLAIN_BUTTON}`}
-        >
-          Reset view
-        </button>
+      {is3d && (
+        <div className="absolute bottom-2 left-2 flex items-end gap-2 @min-[600px]:bottom-3.5 @min-[600px]:left-3.5">
+          {size.width >= COMPACT_WIDTH && (
+            <button type="button" onClick={resetView} className={PLAIN_BUTTON}>
+              Reset view
+            </button>
+          )}
+          <label
+            className={`${PLAIN_BUTTON} focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ink`}
+            title="A finer 3D view shows more of the terrain but takes longer to draw. The terrain itself stays the same."
+          >
+            Detail
+            <select
+              id="view-3d-detail"
+              value={detail}
+              onChange={(event) => {
+                const next = Number(event.target.value)
+                const chosen = TERRAIN_3D_GRID_SIZES.find((gridSize) => gridSize === next)
+                if (chosen !== undefined) onDetailChange(chosen)
+              }}
+              className="bg-transparent outline-none"
+            >
+              {TERRAIN_3D_GRID_SIZES.map((gridSize) => (
+                <option key={gridSize} value={gridSize}>
+                  {gridSize} × {gridSize}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       )}
 
       <div className="absolute right-2 bottom-2 flex w-[132px] flex-col gap-2 text-sm @min-[600px]:right-3.5 @min-[600px]:bottom-3.5 @min-[600px]:w-[186px] @min-[600px]:text-[15px]">
-        {(skiSummary !== null || forest !== null) && (
+        {(skiSummary !== null || forest !== null || water !== undefined) && (
           <div className="rounded bg-white px-2.5 py-2 @min-[600px]:px-3">
             {skiSummary !== null && (
               <ul data-testid="ski-run-legend">
@@ -454,6 +548,16 @@ export function PreviewPanel({
                 <span className="ml-auto">{Math.round(forest.share * 100)}%</span>
               </p>
             )}
+            {water !== undefined && (
+              <p data-testid="water-legend" className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 rounded-[2px] @min-[600px]:mx-1"
+                  style={{ backgroundColor: WATER_OVERLAY_COLOR }}
+                />
+                Water
+              </p>
+            )}
             {missingRuns && (
               <button
                 type="button"
@@ -463,7 +567,6 @@ export function PreviewPanel({
                 Some runs are missing
               </button>
             )}
-            {is3d && <p className="mt-1 text-mute hidden @min-[600px]:block">Shown on the map only.</p>}
           </div>
         )}
         {children}

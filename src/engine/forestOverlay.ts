@@ -4,7 +4,7 @@ import { resampleHeightmap } from './renderPreview.ts'
 /** Forest color in the preview, as red, green and blue. */
 export const FOREST_OVERLAY_RGB = [22, 101, 52] as const
 export const FOREST_OVERLAY_COLOR = `rgb(${FOREST_OVERLAY_RGB.join(' ')})`
-const FOREST_OVERLAY_OPACITY = 0.4
+export const FOREST_OVERLAY_OPACITY = 0.4
 
 /** Tint RGBA preview pixels where there is forest. Edges blend by the share covered. */
 export function blendForest(

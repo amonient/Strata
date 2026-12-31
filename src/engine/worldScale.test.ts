@@ -30,9 +30,9 @@ describe('map scale', () => {
     assert.equal(getMapSizeMeters(950), 4000)
   })
 
-  it('gives square maps and a 1500 m default height', () => {
+  it('gives square maps and a 600 m default height', () => {
     assert.deepEqual(getMapSize(2049), { width: 8000, depth: 8000 })
-    assert.equal(DEFAULT_WORLD_HEIGHT, 1500)
+    assert.equal(DEFAULT_WORLD_HEIGHT, 600)
   })
 
   it('rejects resolutions the generator rejects', () => {

@@ -4,12 +4,16 @@ import { describe, it } from 'node:test'
 import { buildTerrainParams, TERRAIN_PRESETS } from '../presets.ts'
 import { generateHeightmap } from './generateHeightmap.ts'
 import { createMountainLayout } from './mountainLayout.ts'
-import { measureSummits, measureTerrain, TERRAIN_RULES } from './skiMeasure.ts'
+import { measureSummits, measureTerrain, TARGET_WORLD_HEIGHT, TERRAIN_RULES } from './skiMeasure.ts'
 import { getMapSizeMeters } from './worldScale.ts'
 
 const skiResort = TERRAIN_PRESETS.find((preset) => preset.id === 'ski-resort')
 assert.ok(skiResort)
-const terrainOnly = { ...skiResort.shaping, skiSlopesEnabled: false }
+const terrainOnly = {
+  ...skiResort.shaping,
+  worldHeight: TARGET_WORLD_HEIGHT,
+  skiSlopesEnabled: false,
+}
 
 describe('mountain layout', () => {
   it('is deterministic, seed dependent, and continuous', () => {

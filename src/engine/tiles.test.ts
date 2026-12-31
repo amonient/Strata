@@ -18,6 +18,7 @@ const EDITS: Record<string, Partial<ShapingParams>> = {
   low: { lowestSummit: 0.3 },
   edge: { edgeFlatten: 0.5 },
   big: { mountainSize: 1500, lowestSummit: 0.4 },
+  water: { waterEnabled: true, waterRivers: 1, waterLakes: 1, erosionIterations: 12 },
 }
 
 /** Hashes of terrains made before there were neighbours: preset, edit, resolution, seed. */
@@ -53,7 +54,8 @@ function paramsFor(
 ) {
   const preset = TERRAIN_PRESETS.find((candidate) => candidate.id === id)
   assert.ok(preset)
-  const shaping = { ...preset.shaping, skiSlopesEnabled: false, ...edit }
+  // The hashes were made with this height; softening depends on it.
+  const shaping = { ...preset.shaping, worldHeight: 1500, skiSlopesEnabled: false, ...edit }
   return buildTerrainParams(shaping, resolution, seed, undefined, tile)
 }
 
@@ -251,6 +253,16 @@ describe('grid preview', () => {
         }
       }
       assert.ok(off / (size + 1) ** 2 < 0.03, `${id} is off by ${off / (size + 1) ** 2}`)
+    }
+  })
+})
+
+describe('neighbours with water', () => {
+  it('meet exactly, because rivers and lakes stay off the edges', () => {
+    for (const id of ['broad-rolling', 'central-island-peak', 'ski-resort']) {
+      for (const { water } of join(id, EDITS.water, 257).values()) {
+        assert.ok(water && water.rivers.length + water.lakes.length > 0)
+      }
     }
   })
 })

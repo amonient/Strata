@@ -1,10 +1,17 @@
 import type { Heightmap } from '../types/terrain.ts'
+import { FOREST_OVERLAY_OPACITY, FOREST_OVERLAY_RGB } from './forestOverlay.ts'
+import {
+  WATER_OVERLAY_OPACITY,
+  WATER_OVERLAY_RGB,
+} from './waterOverlay.ts'
+import type { WaterCover } from './waterOverlay.ts'
+import type { ForestMap } from './forests.ts'
 import { resampleHeightmap } from './renderPreview.ts'
 
 /**
  * Lightweight pure Canvas 2D 3D preview for heightmaps.
  *
- * The heightmap is downsampled once to a small preview grid (128x128 max),
+ * The heightmap is downsampled once to a preview grid (128x128 unless a finer one is chosen),
  * converted into a flat-shaded triangle mesh with world-space normals, then
  * software-rasterized into an RGBA pixel buffer with a depth buffer. No WebGL,
  * no 3D library, and no per-frame DOM work beyond one `putImageData` call.
@@ -15,12 +22,17 @@ import { resampleHeightmap } from './renderPreview.ts'
  * a fraction of terrain width so it can be matched to Unity's Terrain Height.
  */
 
-/** Maximum vertices per edge in the downsampled 3D preview mesh. */
-export const TERRAIN_3D_MAX_GRID_SIZE = 128
+/** Vertices per edge of the 3D preview mesh that can be chosen. Smaller maps keep their own. */
+export const TERRAIN_3D_GRID_SIZES = [128, 257, 513, 1025] as const
+export type Terrain3DGridSize = (typeof TERRAIN_3D_GRID_SIZES)[number]
+export const DEFAULT_TERRAIN_3D_GRID_SIZE: Terrain3DGridSize = 128
+/** Finest mesh that is quick enough to draw while the camera moves. */
+export const MOVING_TERRAIN_3D_GRID_SIZE: Terrain3DGridSize = 257
 
 /** Default vertical relief as a fraction of terrain width. */
 export const DEFAULT_TERRAIN_HEIGHT_SCALE = 0.25
-export const MIN_TERRAIN_HEIGHT_SCALE = 0.1
+/** Low enough for the default summit height on the largest map (600 m on 16 km). */
+export const MIN_TERRAIN_HEIGHT_SCALE = 0.03
 export const MAX_TERRAIN_HEIGHT_SCALE = 1
 
 /** Vertical field of view of the orbit camera, in degrees. */
@@ -162,7 +174,7 @@ export interface Terrain3DMesh {
  */
 export function createTerrain3DField(
   heightmap: Heightmap,
-  maxGridSize: number = TERRAIN_3D_MAX_GRID_SIZE,
+  maxGridSize: number = DEFAULT_TERRAIN_3D_GRID_SIZE,
 ): Terrain3DField {
   if (!Number.isInteger(maxGridSize) || maxGridSize < 2) {
     throw new RangeError('maxGridSize must be an integer >= 2.')
@@ -171,7 +183,7 @@ export function createTerrain3DField(
   // resampleHeightmap validates the heightmap before sampling.
   const gridWidth = Math.min(maxGridSize, Math.max(2, heightmap.width))
   const gridHeight = Math.min(maxGridSize, Math.max(2, heightmap.height))
-  const resampled = resampleHeightmap(heightmap, gridWidth, gridHeight)
+  const resampled = resampleHeightmap(fillLakes(heightmap), gridWidth, gridHeight)
 
   for (let i = 0; i < resampled.length; i++) {
     const value = resampled[i]
@@ -179,6 +191,24 @@ export function createTerrain3DField(
   }
 
   return { width: gridWidth, height: gridHeight, heights: resampled }
+}
+
+/** The terrain with the surface of its lakes instead of their beds, so that they look flat. */
+function fillLakes(heightmap: Heightmap): Heightmap {
+  const { data, width, water } = heightmap
+  if (water === undefined || water.lakes.length === 0) return heightmap
+  const filled = data.slice()
+  const { cells, columns, lakes } = water
+  const samples = (width - 1) / columns
+  for (let row = 0; row < width; row++) {
+    const cellRow = Math.min(columns - 1, Math.floor(row / samples)) * columns
+    for (let column = 0; column < width; column++) {
+      const lake = lakes[cells[cellRow + Math.min(columns - 1, Math.floor(column / samples))] - 1]
+      const i = row * width + column
+      if (lake !== undefined && filled[i] < lake.level) filled[i] = lake.level
+    }
+  }
+  return { data: filled, width, height: heightmap.height }
 }
 
 /** Return the vertex indices of the two triangles covering a grid cell. */
@@ -607,10 +637,14 @@ function rasterizeTerrainTriangle(
     return
   }
 
-  const rawMinX = Math.floor(Math.min(x0, x1, x2))
-  const rawMaxX = Math.ceil(Math.max(x0, x1, x2))
-  const rawMinY = Math.floor(Math.min(y0, y1, y2))
-  const rawMaxY = Math.ceil(Math.max(y0, y1, y2))
+  // Only pixels whose centre is inside; most triangles of a fine mesh have none.
+  const rawMinX = Math.ceil(Math.min(x0, x1, x2) - 0.5)
+  const rawMaxX = Math.floor(Math.max(x0, x1, x2) - 0.5)
+  const rawMinY = Math.ceil(Math.min(y0, y1, y2) - 0.5)
+  const rawMaxY = Math.floor(Math.max(y0, y1, y2) - 0.5)
+  if (rawMinX > rawMaxX || rawMinY > rawMaxY) {
+    return
+  }
   if (!(rawMaxX >= 0 && rawMinX < width && rawMaxY >= 0 && rawMinY < height)) {
     return
   }
@@ -677,7 +711,148 @@ function rasterizeTerrainTriangle(
   }
 }
 
-function renderTerrain3DInto(target: RenderTarget, mesh: Terrain3DMesh, view: Terrain3DView): void {
+/* -------------------------------------------------------------------------- */
+/* Forests and points on the terrain                                          */
+/* -------------------------------------------------------------------------- */
+
+/** Most forest samples per edge; finer ones would only shimmer in the distance. */
+const FOREST_GRID_SIZE = 512
+/** Shores should look sharper than the edges of forests. */
+const WATER_GRID_SIZE = 1024
+/**
+ * How much farther than the drawn surface a point may be, as a share of its
+ * distance, and still count as visible. Covers rounding to whole pixels.
+ */
+const VISIBLE_DEPTH_TOLERANCE = 0.004
+
+/** Share of the ground covered by forest or water, on a square grid for the 3D view. */
+export interface Terrain3DTint {
+  readonly size: number
+  readonly cover: Float32Array
+  /** Red, green and blue. */
+  readonly color: readonly [number, number, number]
+  readonly opacity: number
+}
+
+/** Prepare forests for the 3D view. Do this once per forest, not per frame. */
+export function createTerrain3DForest({ cells, columns }: ForestMap): Terrain3DTint {
+  const cover = reduceCover(Float32Array.from(cells), columns, FOREST_GRID_SIZE)
+  return { ...cover, color: FOREST_OVERLAY_RGB, opacity: FOREST_OVERLAY_OPACITY }
+}
+
+/** The same for lakes and the sea. */
+export function createTerrain3DWater({ cover, columns }: WaterCover): Terrain3DTint {
+  const reduced = reduceCover(cover, columns, WATER_GRID_SIZE)
+  return { ...reduced, color: WATER_OVERLAY_RGB, opacity: WATER_OVERLAY_OPACITY }
+}
+
+function reduceCover(data: Float32Array, columns: number, most: number) {
+  const size = Math.min(most, columns)
+  return { size, cover: resampleHeightmap({ data, width: columns, height: columns }, size, size) }
+}
+
+/**
+ * Color the drawn terrain where there is forest or water. The depth buffer
+ * tells which place on the map every pixel shows, so patches keep their real
+ * outline instead of following the coarse triangles.
+ */
+function tintTerrain(target: RenderTarget, camera: Camera, tints: readonly Terrain3DTint[]): void {
+  if (tints.length === 0) return
+  const { width, height, pixels, depth } = target
+  const bytes = new Uint8Array(pixels.buffer)
+  for (let y = 0; y < height; y++) {
+    const up = (height * 0.5 - (y + 0.5)) / camera.focal
+    const rowX = camera.forwardX + camera.upX * up
+    const rowZ = camera.forwardZ + camera.upZ * up
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x
+      const inverseDepth = depth[index]
+      if (inverseDepth <= 0) continue
+      const right = (x + 0.5 - width * 0.5) / camera.focal
+      const mapX = camera.x + (rowX + camera.rightX * right) / inverseDepth + 0.5
+      const mapY = camera.z + (rowZ + camera.rightZ * right) / inverseDepth + 0.5
+      for (let i = 0; i < tints.length; i++) {
+        const tint = tints[i]
+        const opacity = coverAt(tint, mapX, mapY) * tint.opacity
+        if (opacity <= 0) continue
+        const { color } = tint
+        const byte = index * 4
+        bytes[byte] += (color[0] - bytes[byte]) * opacity
+        bytes[byte + 1] += (color[1] - bytes[byte + 1]) * opacity
+        bytes[byte + 2] += (color[2] - bytes[byte + 2]) * opacity
+      }
+    }
+  }
+}
+
+/** Bilinear between the centres of the grid cells. */
+function coverAt({ size, cover }: Terrain3DTint, x: number, y: number): number {
+  const last = size - 1
+  const column = clamp(x * size - 0.5, 0, last)
+  const row = clamp(y * size - 0.5, 0, last)
+  const left = Math.floor(column)
+  const top = Math.floor(row)
+  const dx = column - left
+  const stepX = left < last ? 1 : 0
+  const at = top * size + left
+  const below = top < last ? at + size : at
+  const upper = cover[at] + (cover[at + stepX] - cover[at]) * dx
+  const lower = cover[below] + (cover[below + stepX] - cover[below]) * dx
+  return upper + (lower - upper) * (row - top)
+}
+
+/** Height of the drawn surface at a place on the map, both in `[0, 1]`. */
+function surfaceHeight(mesh: Terrain3DMesh, x: number, y: number): number {
+  const column = clamp(x, 0, 1) * (mesh.width - 1)
+  const row = clamp(y, 0, 1) * (mesh.height - 1)
+  const left = Math.min(Math.floor(column), mesh.width - 2)
+  const top = Math.min(Math.floor(row), mesh.height - 2)
+  const dx = column - left
+  const dy = row - top
+  const at = (r: number, c: number) => mesh.positions[(r * mesh.width + c) * 3 + 1]
+  const topLeft = at(top, left)
+  const topRight = at(top, left + 1)
+  const bottomLeft = at(top + 1, left)
+  const bottomRight = at(top + 1, left + 1)
+
+  // The same two triangles as in `cellTriangles`.
+  if (((top + left) & 1) === 0) {
+    return dx >= dy
+      ? topLeft + (topRight - topLeft) * dx + (bottomRight - topRight) * dy
+      : topLeft + (bottomRight - bottomLeft) * dx + (bottomLeft - topLeft) * dy
+  }
+  return dx + dy <= 1
+    ? topLeft + (topRight - topLeft) * dx + (bottomLeft - topLeft) * dy
+    : bottomRight + (bottomLeft - bottomRight) * (1 - dx) + (topRight - bottomRight) * (1 - dy)
+}
+
+/** A place on the canvas, or null where the terrain hides it or it is out of view. */
+export type Terrain3DProjector = (point: { x: number; y: number }) => { x: number; y: number } | null
+
+/** Find where normalized `[0, 1]` map points ended up in the frame just drawn. */
+function createProjector(target: RenderTarget, mesh: Terrain3DMesh, camera: Camera): Terrain3DProjector {
+  const { width, height, depth } = target
+  const out = new Float64Array(3)
+  return (point) => {
+    const x = clamp(point.x, 0, 1)
+    const y = clamp(point.y, 0, 1)
+    if (!projectPoint(camera, width, height, x - 0.5, surfaceHeight(mesh, x, y), y - 0.5, out)) {
+      return null
+    }
+    const column = Math.floor(out[0])
+    const row = Math.floor(out[1])
+    if (column < 0 || column >= width || row < 0 || row >= height) return null
+    if (out[2] * (1 + VISIBLE_DEPTH_TOLERANCE) < depth[row * width + column]) return null
+    return { x: out[0], y: out[1] }
+  }
+}
+
+function renderTerrain3DInto(
+  target: RenderTarget,
+  mesh: Terrain3DMesh,
+  view: Terrain3DView,
+  tints: readonly Terrain3DTint[],
+): Terrain3DProjector {
   const { width, height, pixels, depth } = target
   const resolvedView = normalizeTerrain3DView(view)
   const camera = createCamera(resolvedView, mesh.terrainHeightScale, width, height)
@@ -771,27 +946,32 @@ function renderTerrain3DInto(target: RenderTarget, mesh: Terrain3DMesh, view: Te
   const gridHeight = mesh.height
   const colors = mesh.triangleColors
   let triangleIndex = 0
+  const draw = (i0: number, i1: number, i2: number) =>
+    rasterizeTerrainTriangle(
+      width, height, screenX, screenY, inverseDepth, pixels, depth,
+      i0, i1, i2, colors[triangleIndex++],
+    )
 
+  // The same triangles as `cellTriangles`, without an array for each cell:
+  // the finest mesh has a million cells.
   for (let row = 0; row < gridHeight - 1; row++) {
     for (let column = 0; column < gridWidth - 1; column++) {
-      const tri = cellTriangles(row, column, gridWidth)
-      for (let triangle = 0; triangle < 2; triangle++) {
-        rasterizeTerrainTriangle(
-          width,
-          height,
-          screenX,
-          screenY,
-          inverseDepth,
-          pixels,
-          depth,
-          tri[triangle * 3],
-          tri[triangle * 3 + 1],
-          tri[triangle * 3 + 2],
-          colors[triangleIndex++],
-        )
+      const topLeft = row * gridWidth + column
+      const topRight = topLeft + 1
+      const bottomLeft = topLeft + gridWidth
+      const bottomRight = bottomLeft + 1
+      if (((row + column) & 1) === 0) {
+        draw(topLeft, topRight, bottomRight)
+        draw(topLeft, bottomRight, bottomLeft)
+      } else {
+        draw(topLeft, topRight, bottomLeft)
+        draw(topRight, bottomRight, bottomLeft)
       }
     }
   }
+
+  tintTerrain(target, camera, tints)
+  return createProjector(target, mesh, camera)
 }
 
 /* -------------------------------------------------------------------------- */
@@ -803,6 +983,14 @@ export interface Terrain3DCanvasOptions {
   width?: number
   /** Backing-store height in pixels. Defaults to `canvas.height`. */
   height?: number
+  /** Forests and water to color on the terrain, in this order. */
+  tints?: readonly Terrain3DTint[]
+}
+
+export interface Terrain3DPixels {
+  /** Opaque RGBA, row by row from the top. */
+  pixels: Uint8ClampedArray<ArrayBuffer>
+  project: Terrain3DProjector
 }
 
 const canvasTargets = new WeakMap<HTMLCanvasElement, RenderTarget>()
@@ -819,10 +1007,21 @@ export function renderTerrain3DPixels(
   width: number,
   height: number,
 ): Uint8ClampedArray<ArrayBuffer> {
+  return renderTerrain3DFrame(mesh, view, width, height).pixels
+}
+
+/** Like `renderTerrain3DPixels`, with forests, water and the way to place points on the frame. */
+export function renderTerrain3DFrame(
+  mesh: Terrain3DMesh,
+  view: Terrain3DView,
+  width: number,
+  height: number,
+  tints: readonly Terrain3DTint[] = [],
+): Terrain3DPixels {
   assertPreviewSize(width, height)
   const target = ensureRenderTarget(undefined, width, height)
-  renderTerrain3DInto(target, mesh, view)
-  return new Uint8ClampedArray(target.pixels.buffer)
+  const project = renderTerrain3DInto(target, mesh, view, tints)
+  return { pixels: new Uint8ClampedArray(target.pixels.buffer), project }
 }
 
 /**
@@ -832,19 +1031,22 @@ export function renderTerrain3DPixels(
  * current size. Scratch buffers are cached per canvas so orbit/pan/zoom frames
  * avoid large allocations; only `ImageData` is handed to Canvas 2D. Use a
  * preview-sized canvas (for example 512x512) rather than the heightmap size.
+ *
+ * Returns where map points are in this frame, for drawing ski runs on top. Use
+ * it before the next frame, which reuses the same depth buffer.
  */
 export function renderTerrain3D(
   canvas: HTMLCanvasElement,
   mesh: Terrain3DMesh,
   view: Terrain3DView,
   options: Terrain3DCanvasOptions = {},
-): void {
+): Terrain3DProjector {
   const width = options.width ?? canvas.width
   const height = options.height ?? canvas.height
   assertPreviewSize(width, height)
 
   const target = ensureRenderTarget(canvasTargets.get(canvas), width, height)
-  renderTerrain3DInto(target, mesh, view)
+  const project = renderTerrain3DInto(target, mesh, view, options.tints ?? [])
   canvasTargets.set(canvas, target)
 
   if (canvas.width !== width) {
@@ -860,4 +1062,5 @@ export function renderTerrain3D(
   }
 
   context.putImageData(new ImageData(new Uint8ClampedArray(target.pixels.buffer), width, height), 0, 0)
+  return project
 }

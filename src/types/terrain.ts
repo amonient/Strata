@@ -65,6 +65,8 @@ export type SkiDiagnosticCode =
   | 'no_hubs'
   | 'no_route'
   | 'hub_unused'
+  | 'hub_in_water'
+  | 'water'
   | 'gradient'
   | 'flat_stretch'
   | 'uphill'
@@ -124,6 +126,50 @@ export interface SkiSlopesData {
   diagnostics?: SkiDiagnostics
 }
 
+/** A place on a river; `x` and `y` are normalized like `SkiPoint`. */
+export interface WaterPoint extends SkiPoint {
+  /** Width of the water in metres. */
+  width: number
+  /** Normalized height of the water surface. */
+  level: number
+}
+
+/** A river from its source to where it ends. Its surface never climbs. */
+export interface WaterRiver {
+  id: string
+  end: 'lake' | 'river' | 'sea'
+  /** Lake or river it ends in, or null for the sea. */
+  endId: string | null
+  points: WaterPoint[]
+}
+
+/** A lake; `x` and `y` are a place in it. */
+export interface WaterLake extends SkiPoint {
+  id: string
+  /** Normalized height of its flat surface. */
+  level: number
+  /** Area in square metres. */
+  area: number
+}
+
+/** Rivers and lakes attached to a heightmap when water is enabled. */
+export interface WaterData {
+  rivers: WaterRiver[]
+  lakes: WaterLake[]
+  /**
+   * Square cells that hold any lake water, row by row from the north-west: the
+   * number of the lake counted from 1, `SEA_CELL` for the sea, or 0. Where the
+   * shore crosses a cell, only the ground below the lake's level is under water.
+   */
+  cells: Uint16Array
+  /** Cells along each edge of the map. */
+  columns: number
+  /** Edge length of a cell in metres. */
+  cellSize: number
+  /** Normalized height of the sea around an island, or null without one. */
+  seaLevel: number | null
+}
+
 /**
  * Tunable inputs for heightmap generation.
  *
@@ -147,7 +193,7 @@ export interface TerrainParams {
 
   /**
    * Physical elevation of normalized height 1 in world metres, in [10, 5000].
-   * Default `1500`. The map width and depth are not parameters: they follow
+   * Default `600`. The map width and depth are not parameters: they follow
    * from `resolution` (see `getMapSizeMeters`).
    */
   worldHeight: number
@@ -311,6 +357,18 @@ export interface TerrainParams {
    */
   edgeFlatten: number
 
+  /** Add rivers and lakes, which carve the terrain a little. Default `false`. */
+  waterEnabled: boolean
+
+  /** How many streams there are, in [0, 1]. Default `0.5`. */
+  waterRivers: number
+
+  /** How many hollows become lakes, and how large they may get, in [0, 1]. Default `0.5`. */
+  waterLakes: number
+
+  /** Factor on the width of every river, in [0.5, 2.5]. Default `1`. */
+  waterRiverWidth: number
+
   /** Enable the optional ski-slope generator. Default `false`. */
   skiSlopesEnabled: boolean
 
@@ -396,4 +454,7 @@ export interface Heightmap {
    * Present when `skiSlopesEnabled` is true; used by the 2D preview overlay.
    */
   skiSlopes?: SkiSlopesData
+
+  /** Rivers and lakes. Present when `waterEnabled` is true. */
+  water?: WaterData
 }

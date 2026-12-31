@@ -3,13 +3,13 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
-/// Draws a Strata "Export Ski & Forest Data" file on the terrain it belongs to:
-/// ski runs, lift hubs and the areas where forests may grow.
+/// Draws a Strata "Save ski, forest and water data" file on the terrain it belongs to:
+/// ski runs, lift hubs, the areas where forests may grow, rivers and lakes.
 [ExecuteAlways]
 [RequireComponent(typeof(Terrain))]
 public class SkiRunGizmos : MonoBehaviour
 {
-    [Serializable] class SkiData { public string format; public int version; public Size terrain; public Hub[] hubs; public Run[] runs; public Forest forest; }
+    [Serializable] class SkiData { public string format; public int version; public Size terrain; public Hub[] hubs; public Run[] runs; public Forest forest; public Water water; }
     [Serializable] class Size { public float width, length, height; }
     [Serializable] class Hub { public string id, kind; public Vector3 position; }
     [Serializable] class Run { public string id, difficulty, topHubId, bottomHubId; public float length, drop; public Point[] points; }
@@ -18,6 +18,13 @@ public class SkiRunGizmos : MonoBehaviour
     // Square cells from the terrain's south-west corner, eastwards and then north.
     // "runs" holds the lengths of alternating open and forest stretches, open first.
     [Serializable] class Forest { public float cellSize; public int columns, rows; public int[] runs; }
+
+    // Cells are in the same order. "runs" holds the lengths of stretches of equal cells and
+    // "kinds" what they are: 0 land, -1 sea, else the lake's place in "lakes" counted from 1.
+    // Where the shore crosses a cell, only ground below the lake's level is under water.
+    [Serializable] class Water { public River[] rivers; public Lake[] lakes; public bool hasSea; public float seaLevel, cellSize; public int columns, rows; public int[] runs, kinds; }
+    [Serializable] class River { public string id, endId; public Point[] points; }
+    [Serializable] class Lake { public string id; public float level, area; }
 
     [SerializeField] TextAsset skiData;
     [SerializeField, Tooltip("Metres the lines float above the piste, so the terrain does not hide them.")]
@@ -35,6 +42,11 @@ public class SkiRunGizmos : MonoBehaviour
     [SerializeField, Min(0), Tooltip("Metres the forest layer floats above the ground. Raise it if the ground shows through.")]
     float forestLift = 3f;
 
+    [SerializeField, Tooltip("Rivers, lakes and the sea around an island.")]
+    bool showWater = true;
+    [SerializeField]
+    Color waterColor = new Color(0.25f, 0.7f, 0.78f, 0.75f);
+
     SkiData data;
     TextAsset loaded;
 
@@ -42,6 +54,12 @@ public class SkiRunGizmos : MonoBehaviour
     TerrainData forestTerrain;
     Mesh forestMesh;        // heights are relative to the terrain
     Vector3[] forestLines;
+
+    int[] waterCells;       // null when the file has no water
+    Bounds[] riverBounds;
+    Mesh waterMesh;         // heights are relative to the terrain
+
+    const float WaterLift = 0.2f;
 
     bool Load()
     {
@@ -58,7 +76,30 @@ public class SkiRunGizmos : MonoBehaviour
         loaded = skiData;
         forestCells = UnpackForest(data.forest);
         ClearForestShapes();
+        waterCells = UnpackWater(data.water);
+        riverBounds = waterCells == null ? null : Array.ConvertAll(data.water.rivers, FindBounds);
+        ClearWaterShapes();
         return true;
+    }
+
+    static int[] UnpackWater(Water water)
+    {
+        // Files without water leave these fields empty.
+        if (water == null || water.runs == null || water.kinds == null || water.columns <= 0 || water.rows <= 0) return null;
+        var cells = new int[water.columns * water.rows];
+        int cell = 0;
+        for (int i = 0; i < water.runs.Length; i++)
+            for (int end = Mathf.Min(cells.Length, cell + water.runs[i]); cell < end; cell++)
+                cells[cell] = water.kinds[i];
+        return cells;
+    }
+
+    static Bounds FindBounds(River river)
+    {
+        var bounds = new Bounds(river.points[0].Position, Vector3.zero);
+        foreach (var point in river.points)
+            bounds.Encapsulate(new Bounds(point.Position, Vector3.one * point.width));
+        return bounds;
     }
 
     static bool[] UnpackForest(Forest forest)
@@ -79,6 +120,88 @@ public class SkiRunGizmos : MonoBehaviour
         if (!Load() || forestCells == null) return false;
         Vector3 local = worldPosition - transform.position;
         return IsForestCell(Mathf.FloorToInt(local.x / data.forest.cellSize), Mathf.FloorToInt(local.z / data.forest.cellSize));
+    }
+
+    /// Whether a position in the world is in a river, a lake or the sea. Its height does not matter.
+    public bool IsWater(Vector3 worldPosition)
+    {
+        if (!Load() || waterCells == null) return false;
+        var water = data.water;
+        Vector3 local = worldPosition - transform.position;
+        int column = Mathf.FloorToInt(local.x / water.cellSize), row = Mathf.FloorToInt(local.z / water.cellSize);
+        if (column < 0 || row < 0 || column >= water.columns || row >= water.rows) return false;
+        int kind = waterCells[row * water.columns + column];
+        if (kind < 0) return true;
+        if (kind > 0 && GetComponent<Terrain>().SampleHeight(worldPosition) < water.lakes[kind - 1].level) return true;
+        for (int r = 0; r < water.rivers.Length; r++)
+        {
+            Bounds bounds = riverBounds[r];
+            if (local.x < bounds.min.x || local.x > bounds.max.x || local.z < bounds.min.z || local.z > bounds.max.z) continue;
+            var points = water.rivers[r].points;
+            for (int i = 1; i < points.Length; i++)
+            {
+                var a = new Vector2(points[i - 1].x, points[i - 1].z);
+                var along = new Vector2(points[i].x, points[i].z) - a;
+                var offset = new Vector2(local.x, local.z) - a;
+                float t = Mathf.Clamp01(Vector2.Dot(offset, along) / Mathf.Max(along.sqrMagnitude, 1e-6f));
+                if ((offset - along * t).magnitude <= Mathf.Lerp(points[i - 1].width, points[i].width, t) / 2) return true;
+            }
+        }
+        return false;
+    }
+
+    void BuildWaterShapes()
+    {
+        ClearWaterShapes();
+        var water = data.water;
+        var vertices = new List<Vector3>();
+        var triangles = new List<int>();
+
+        // Corners in clockwise order as seen from above.
+        void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            int first = vertices.Count;
+            vertices.Add(a); vertices.Add(b); vertices.Add(c); vertices.Add(d);
+            triangles.Add(first); triangles.Add(first + 1); triangles.Add(first + 2);
+            triangles.Add(first); triangles.Add(first + 2); triangles.Add(first + 3);
+        }
+
+        // Lakes and the sea are flat, so one quad covers a whole stretch of a row.
+        for (int row = 0; row < water.rows; row++)
+            for (int column = 0; column < water.columns;)
+            {
+                int kind = waterCells[row * water.columns + column];
+                int end = column + 1;
+                while (end < water.columns && waterCells[row * water.columns + end] == kind) end++;
+                if (kind != 0)
+                {
+                    float level = kind < 0 ? water.seaLevel : water.lakes[kind - 1].level;
+                    float west = column * water.cellSize, east = end * water.cellSize;
+                    float south = row * water.cellSize, north = south + water.cellSize;
+                    Quad(new Vector3(west, level, south), new Vector3(west, level, north), new Vector3(east, level, north), new Vector3(east, level, south));
+                }
+                column = end;
+            }
+
+        foreach (var river in water.rivers)
+            for (int i = 1; i < river.points.Length; i++)
+            {
+                Point a = river.points[i - 1], b = river.points[i];
+                Vector3 along = b.Position - a.Position;
+                Vector3 side = new Vector3(along.z, 0, -along.x).normalized / 2; // to the right
+                Quad(a.Position - side * a.width, b.Position - side * b.width, b.Position + side * b.width, a.Position + side * a.width);
+            }
+
+        waterMesh = new Mesh { name = "Water", hideFlags = HideFlags.HideAndDontSave, indexFormat = IndexFormat.UInt32 };
+        waterMesh.SetVertices(vertices);
+        waterMesh.SetTriangles(triangles, 0);
+        waterMesh.RecalculateNormals();
+    }
+
+    void ClearWaterShapes()
+    {
+        if (waterMesh != null) DestroyImmediate(waterMesh);
+        waterMesh = null;
     }
 
     bool IsForestCell(int column, int row) =>
@@ -146,7 +269,11 @@ public class SkiRunGizmos : MonoBehaviour
         forestTerrain = null;
     }
 
-    void OnDisable() => ClearForestShapes();
+    void OnDisable()
+    {
+        ClearForestShapes();
+        ClearWaterShapes();
+    }
 
     // Unity calls this on the terrain's own object, so the layer follows new heights.
     void OnTerrainChanged(TerrainChangedFlags flags)
@@ -158,6 +285,7 @@ public class SkiRunGizmos : MonoBehaviour
     {
         if (!Load()) return;
         if (showForests && isActiveAndEnabled) DrawForests();
+        if (showWater && isActiveAndEnabled) DrawWater();
         if (showRuns) DrawRuns();
         Gizmos.matrix = Matrix4x4.identity;
     }
@@ -180,6 +308,21 @@ public class SkiRunGizmos : MonoBehaviour
             Gizmos.color = forestColor;
             Gizmos.DrawMesh(forestMesh);
         }
+    }
+
+    void DrawWater()
+    {
+        if (waterCells == null) return;
+        if (waterMesh == null) BuildWaterShapes();
+        if (waterMesh.vertexCount == 0) return;
+        Gizmos.matrix = Matrix4x4.Translate(transform.position + Vector3.up * WaterLift);
+        Gizmos.color = waterColor;
+        Gizmos.DrawMesh(waterMesh);
+        // Lines keep narrow rivers visible from far away.
+        Gizmos.color = new Color(waterColor.r, waterColor.g, waterColor.b);
+        foreach (var river in data.water.rivers)
+            for (int i = 1; i < river.points.Length; i++)
+                Gizmos.DrawLine(river.points[i - 1].Position, river.points[i].Position);
     }
 
     void DrawRuns()

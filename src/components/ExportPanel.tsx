@@ -21,7 +21,7 @@ export interface ExportPanelProps {
   onByteOrderChange: (order: ByteOrder) => void
   onFlipYChange: (flipY: boolean) => void
   onExport: () => void
-  /** Whether the finished terrain has ski runs, lift hubs or forests. */
+  /** Whether the finished terrain has ski runs, lift hubs, forests or water. */
   hasSkiData: boolean
   onExportSkiData: () => void
   resolution: number
@@ -99,11 +99,11 @@ export function ExportPanel({
         onClick={onExportSkiData}
         className={`mt-3 w-full ${PLAIN_BUTTON}`}
       >
-        Save ski and forest data
+        Save ski, forest and water data
       </button>
       <p className="mt-1.5 text-[15px] break-all text-mute">
         {ready && !hasSkiData
-          ? 'This terrain has no ski runs, lift hubs or forest.'
+          ? 'This terrain has no ski runs, lift hubs, forest or water.'
           : createSkiDataFileName(file)}
       </p>
       <p aria-live="polite" className="mt-2 font-medium break-all empty:hidden">

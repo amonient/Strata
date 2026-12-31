@@ -232,7 +232,7 @@ export function SkiSlopesControls({
               onChange={(skiNarrowRuns) => update({ skiNarrowRuns })}
             />
             <Switch
-              label="Show runs on the map"
+              label="Show runs on the terrain"
               checked={shaping.skiShowOverlay}
               onChange={(skiShowOverlay) => update({ skiShowOverlay })}
             />

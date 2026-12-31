@@ -15,6 +15,9 @@ export const MAX_RISE = 0.5
 export const HUB_ALLOWANCE = 40
 /** Gradients are averaged over this distance. */
 export const GRADIENT_WINDOW = 30
+/** Least distance in metres from water to the edge of a piste, and to a lift hub. */
+export const WATER_GAP = 10
+export const HUB_WATER_GAP = 30
 /** Runs that share a hub may come closer than the minimum gap this near to it. */
 export const MERGE_RADIUS = 170
 

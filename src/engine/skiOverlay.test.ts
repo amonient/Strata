@@ -118,6 +118,24 @@ const sampleSkiData: SkiSlopesData = {
   ],
 }
 
+describe('ski overlay on a 3D view', () => {
+  it('uses the given positions and leaves out what is hidden', () => {
+    const { canvas, moves, lines, arcs, calls } = createFakeCanvas(100, 100)
+    const [run] = sampleSkiData.runs
+    const points = [0.1, 0.2, 0.3, 0.4, 0.5].map((x) => ({ x, y: 0.5 }))
+    renderSkiOverlay(
+      canvas,
+      { ...sampleSkiData, runs: [{ ...run, points }] },
+      // A mountain hides the middle of the run and the bottom hub.
+      { project: ({ x, y }) => (x === 0.3 || x === 0.75 ? null : { x: x * 10, y: y * 10 }) },
+    )
+    assert.deepEqual(moves.slice(0, 2), [[1, 5], [4, 5]])
+    assert.deepEqual(lines.slice(0, 2), [[2, 5], [5, 5]])
+    assert.equal(arcs.length, 0, 'the hidden hub is not drawn')
+    assert.equal(calls.filter((call) => call === 'fill').length, 1)
+  })
+})
+
 describe('ski overlay helpers', () => {
   it('gives every difficulty its own colour', () => {
     assert.equal(getSkiRunColor('easy'), SKI_OVERLAY_COLORS.easy)

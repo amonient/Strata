@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import type { Heightmap } from '../types/terrain.ts'
 import {
   createTerrain3DField,
+  createTerrain3DForest,
   createTerrain3DMesh,
   DEFAULT_TERRAIN_3D_VIEW,
   DEFAULT_TERRAIN_HEIGHT_SCALE,
@@ -13,8 +14,10 @@ import {
   MIN_TERRAIN_3D_PITCH,
   MIN_TERRAIN_3D_ZOOM,
   normalizeTerrain3DView,
+  renderTerrain3DFrame,
   renderTerrain3DPixels,
-  TERRAIN_3D_MAX_GRID_SIZE,
+  DEFAULT_TERRAIN_3D_GRID_SIZE,
+  TERRAIN_3D_GRID_SIZES,
 } from './renderPreview3d.ts'
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
@@ -94,7 +97,7 @@ describe('createTerrain3DField', () => {
     const large = makeDirectionalRamp(300, (column, row) => (column + row) / 598)
     const field = createTerrain3DField(large)
 
-    assert.equal(TERRAIN_3D_MAX_GRID_SIZE, 128)
+    assert.equal(DEFAULT_TERRAIN_3D_GRID_SIZE, 128)
     assert.equal(field.width, 128)
     assert.equal(field.height, 128)
     assert.equal(field.heights.length, 128 * 128)
@@ -102,6 +105,11 @@ describe('createTerrain3DField', () => {
     const small = createTerrain3DField(makeFlatHeightmap(9, 0.5))
     assert.equal(small.width, 9)
     assert.equal(small.height, 9)
+
+    for (const size of TERRAIN_3D_GRID_SIZES) {
+      assert.equal(createTerrain3DField(large, size).width, Math.min(300, size))
+    }
+    assert.equal(Math.max(...TERRAIN_3D_GRID_SIZES), 1025)
 
     const custom = createTerrain3DField(large, 64)
     assert.equal(custom.width, 64)
@@ -322,5 +330,94 @@ describe('renderTerrain3DPixels', () => {
         ),
       RangeError,
     )
+  })
+})
+
+describe('ski runs and forests in the 3D preview', () => {
+  const size = 200
+  const above = { yaw: 0, pitch: MAX_TERRAIN_3D_PITCH, zoom: 1, panX: 0, panY: 0 }
+  /** Cells with forest only in the north-east quarter. */
+  const northEast = (columns: number) => ({
+    cells: Uint8Array.from({ length: columns * columns }, (_, i) =>
+      i % columns >= columns / 2 && i < (columns * columns) / 2 ? 1 : 0,
+    ),
+    columns,
+    cellSize: 10,
+    share: 0.25,
+  })
+
+  it('tints the ground exactly where the forest is, from any side', () => {
+    const mesh = createTerrain3DMesh(createTerrain3DField(makeFlatHeightmap(33, 0.5)))
+    const forest = createTerrain3DForest(northEast(64))
+    for (const yaw of [0, 1, 2.5, -2]) {
+      for (const pitch of [0.5, MAX_TERRAIN_3D_PITCH]) {
+        const view = { ...above, yaw, pitch, panX: 0.1 }
+        const plain = renderTerrain3DFrame(mesh, view, size, size)
+        const tinted = renderTerrain3DFrame(mesh, view, size, size, [forest])
+        for (const x of [0.1, 0.4, 0.6, 0.9]) {
+          for (const y of [0.1, 0.4, 0.6, 0.9]) {
+            const point = plain.project({ x, y })
+            assert.ok(point)
+            const at = [Math.floor(point.x), Math.floor(point.y)] as const
+            const before = rgbAt(plain.pixels, size, ...at)
+            const after = rgbAt(tinted.pixels, size, ...at)
+            const label = `${x}, ${y} at yaw ${yaw}, pitch ${pitch}`
+            if (x > 0.5 && y < 0.5) assert.ok(after.r < before.r - 20, label)
+            else assert.deepEqual(after, before, label)
+          }
+        }
+      }
+    }
+  })
+
+  it('never tints the background', () => {
+    const mesh = createTerrain3DMesh(createTerrain3DField(makeFlatHeightmap(9, 0.5)))
+    const everywhere = { cells: new Uint8Array(16).fill(1), columns: 4, cellSize: 10, share: 1 }
+    const view = { ...above, pitch: 0.3 }
+    const plain = renderTerrain3DFrame(mesh, view, size, size)
+    const tinted = renderTerrain3DFrame(mesh, view, size, size, [createTerrain3DForest(everywhere)])
+    assert.deepEqual(rgbAt(tinted.pixels, size, 2, 2), rgbAt(plain.pixels, size, 2, 2))
+  })
+
+  it('finds every point of open ground, and hides points behind a mountain', () => {
+    // A wall from west to east across the middle.
+    const wall = makeDirectionalRamp(65, (_, row) => Math.max(0, 1 - Math.abs(row - 32) / 6))
+    const mesh = createTerrain3DMesh(createTerrain3DField(wall), { terrainHeightScale: 0.4 })
+    const north = { x: 0.5, y: 0.3 }
+    const south = { x: 0.5, y: 0.7 }
+    const fromSouth = renderTerrain3DFrame(mesh, { ...above, pitch: 0.2 }, size, size)
+    assert.equal(fromSouth.project(north), null)
+    assert.ok(fromSouth.project(south))
+    const fromNorth = renderTerrain3DFrame(mesh, { ...above, yaw: Math.PI, pitch: 0.2 }, size, size)
+    assert.ok(fromNorth.project(north))
+    assert.equal(fromNorth.project(south), null)
+
+    const bumpy = makeDirectionalRamp(
+      65,
+      (column, row) => 0.5 + 0.2 * Math.sin(column / 3) * Math.cos(row / 4),
+    )
+    const top = renderTerrain3DFrame(createTerrain3DMesh(createTerrain3DField(bumpy)), above, size, size)
+    for (let i = 1; i < 400; i++) {
+      const point = { x: (i % 20) / 20 + 0.02, y: Math.floor(i / 20) / 20 + 0.02 }
+      assert.ok(top.project(point), `${point.x}, ${point.y}`)
+    }
+  })
+})
+
+describe('3D mesh detail', () => {
+  it('shows the same terrain without gaps on the finest mesh', () => {
+    const heightmap = makeDirectionalRamp(1025, (column) => column / 1024)
+    const view = { ...DEFAULT_TERRAIN_3D_VIEW, pitch: 1 }
+    const [coarse, fine] = [128, 1025].map((size) =>
+      renderTerrain3DFrame(createTerrain3DMesh(createTerrain3DField(heightmap, size)), view, 200, 200),
+    )
+    let different = 0
+    for (let i = 0; i < coarse.pixels.length; i++) {
+      if (Math.abs(coarse.pixels[i] - fine.pixels[i]) > 12) different++
+    }
+    // Only a few pixels along the outline may differ.
+    assert.ok(different / coarse.pixels.length < 0.01, `${different} values differ`)
+    const at = [coarse, fine].map(({ project }) => project({ x: 0.4, y: 0.6 }))
+    assert.ok(at[0] && at[1] && Math.hypot(at[0].x - at[1].x, at[0].y - at[1].y) < 1)
   })
 })

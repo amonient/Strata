@@ -1,4 +1,4 @@
-import type { Heightmap, TerrainParams } from '../types/terrain.ts'
+import type { Heightmap, TerrainParams, WaterData } from '../types/terrain.ts'
 import type { CentreRecord } from './generateHeightmap.ts'
 import type { SampledArea } from './sampling.ts'
 
@@ -13,7 +13,7 @@ export interface GenerateHeightmapRequest {
   /** Raw heights that helpers have made already. */
   samples?: SampledArea[]
   /** The same terrain without ski runs, when only those have changed. */
-  withoutRuns?: { data: Float32Array; centre: CentreRecord }
+  withoutRuns?: { data: Float32Array; centre: CentreRecord; water?: WaterData }
 }
 
 /** Worker -> main thread response on success. */

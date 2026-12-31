@@ -20,7 +20,7 @@ import { CENTRE_TILE, tileFileSuffix } from './tiles.ts'
  * - Terrain Size: raw values are normalized heights, not metres. Unity maps
  *   0 -> terrain base and 65535 -> full Terrain Height. Set the scene's Terrain
  *   Size to the values the app shows: Width and Length follow from the resolution
- *   (see `worldScale.ts`, e.g. 1025 -> 4000 m) and Height defaults to 1500 m.
+ *   (see `worldScale.ts`, e.g. 1025 -> 4000 m) and Height defaults to 600 m.
  *   Other values never require re-exporting, but slopes will then differ from
  *   the ones the generator worked with.
  */

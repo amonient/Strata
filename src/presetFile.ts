@@ -8,14 +8,18 @@ import { countRequestedRuns } from './engine/generateSkiSlopes.ts'
 import { DEFAULT_FOREST, FOREST_RANGES } from './engine/forests.ts'
 import type { ForestSettings } from './engine/forests.ts'
 import { MAX_TOTAL_RUNS, SKI_RANGES } from './engine/skiRules.ts'
+import { WATER_RANGES } from './engine/water.ts'
 import { CENTRE_TILE, isTileIndex } from './engine/tiles.ts'
 import { MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './engine/worldScale.ts'
 import type { PreviewMode } from './engine/renderPreview.ts'
 import {
+  DEFAULT_TERRAIN_3D_GRID_SIZE,
   DEFAULT_TERRAIN_HEIGHT_SCALE,
   MAX_TERRAIN_HEIGHT_SCALE,
   MIN_TERRAIN_HEIGHT_SCALE,
+  TERRAIN_3D_GRID_SIZES,
 } from './engine/renderPreview3d.ts'
+import type { Terrain3DGridSize } from './engine/renderPreview3d.ts'
 import {
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_RESOLUTION,
@@ -35,6 +39,8 @@ export interface PresetPreviewSettings {
   kind: '2d' | '3d'
   mode: PreviewMode
   terrainHeightScale: number
+  /** Vertices along each edge of the 3D terrain. */
+  detail: Terrain3DGridSize
 }
 
 /**
@@ -78,6 +84,7 @@ export const DEFAULT_PRESET_PREVIEW: Readonly<PresetPreviewSettings> = {
   kind: '2d',
   mode: 'hillshade',
   terrainHeightScale: DEFAULT_TERRAIN_HEIGHT_SCALE,
+  detail: DEFAULT_TERRAIN_3D_GRID_SIZE,
 }
 
 type JsonRecord = Record<string, unknown>
@@ -231,6 +238,27 @@ function readSkiSwitches(raw: JsonRecord, defaults: ShapingParams, issues: strin
       ? defaults[key]
       : readBoolean(raw, key, defaults[key], `shaping.${key}`, issues)
   return { skiNarrowRuns: read('skiNarrowRuns'), softenMountains: read('softenMountains') }
+}
+
+type WaterSettings = Pick<ShapingParams, 'waterEnabled' | keyof typeof WATER_RANGES>
+
+/** Files from before there was water mean none, without a warning. */
+function readWater(raw: JsonRecord, defaults: ShapingParams, issues: string[]): WaterSettings {
+  const read = (key: keyof typeof WATER_RANGES) => {
+    const [min, max] = WATER_RANGES[key]
+    return raw[key] === undefined
+      ? defaults[key]
+      : readNumber(raw, key, defaults[key], min, max, `shaping.${key}`, issues)
+  }
+  return {
+    waterEnabled:
+      raw.waterEnabled === undefined
+        ? defaults.waterEnabled
+        : readBoolean(raw, 'waterEnabled', defaults.waterEnabled, 'shaping.waterEnabled', issues),
+    waterRivers: read('waterRivers'),
+    waterLakes: read('waterLakes'),
+    waterRiverWidth: read('waterRiverWidth'),
+  }
 }
 
 function readBoolean(
@@ -588,6 +616,7 @@ function parseShaping(raw: unknown, issues: string[]): ShapingParams {
       'shaping.edgeFlatten',
       issues,
     ),
+    ...readWater(raw, defaults, issues),
     skiSlopesEnabled: readBoolean(
       raw,
       'skiSlopesEnabled',
@@ -645,6 +674,18 @@ function parseExportSettings(raw: unknown, issues: string[]): ExportSettings {
   }
 }
 
+/** Files from before the detail could be set mean the default. */
+function readDetail(
+  raw: JsonRecord,
+  fallback: Terrain3DGridSize,
+  issues: string[],
+): Terrain3DGridSize {
+  if (raw.detail === undefined) return fallback
+  const detail = TERRAIN_3D_GRID_SIZES.find((size) => size === raw.detail)
+  if (detail === undefined) issues.push('preview.detail')
+  return detail ?? fallback
+}
+
 function parsePreviewSettings(raw: unknown, issues: string[]): PresetPreviewSettings {
   const defaults: PresetPreviewSettings = { ...DEFAULT_PRESET_PREVIEW }
   if (raw === undefined) {
@@ -668,6 +709,7 @@ function parsePreviewSettings(raw: unknown, issues: string[]): PresetPreviewSett
       'preview.terrainHeightScale',
       issues,
     ),
+    detail: readDetail(raw, defaults.detail, issues),
   }
 }
 

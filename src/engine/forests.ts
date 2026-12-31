@@ -1,5 +1,6 @@
-import type { Heightmap, Seed, TerrainTile } from '../types/terrain.ts'
+import type { Heightmap, Seed, TerrainTile, WaterData } from '../types/terrain.ts'
 import { heightToUint16, RAW_HEIGHT_MAX } from './exportRaw.ts'
+import { getSamplesPerCell } from './mapCells.ts'
 import { createPermutation, gradientNoise2D, mulberry32, seedToUint32 } from './noise.ts'
 import { slopeOf } from './skiRules.ts'
 import { CENTRE_TILE } from './tiles.ts'
@@ -55,7 +56,7 @@ export interface ForestMap {
 export interface ForestGround {
   columns: number
   cellSize: number
-  /** Steepest rise over run; infinite on the flat land around an island. */
+  /** Steepest rise over run; infinite beside water and on the flat land around an island. */
   slope: Float32Array
   /** Highest normalized height. */
   height: Float32Array
@@ -76,11 +77,10 @@ export interface ForestGroundOptions {
   tile?: TerrainTile
 }
 
-/** Cells are at least this wide, in metres, and at most this many along an edge. */
-const MIN_CELL_SIZE = 7
-const MAX_COLUMNS = 1024
 /** Open ground around the middle of a lift hub, in metres, before the clearance. */
 const HUB_RADIUS = 30
+/** Open bank beside rivers and lakes, in metres. */
+const WATER_BANK = 5
 /** Smaller patches are left out, in square metres. */
 const MIN_PATCH_AREA = 2500
 /** Forests thin out over this share of the terrain height below the tree line. */
@@ -101,19 +101,6 @@ const PATCH_LAYERS = [
 /** Gives the forests of a seed their own pattern, apart from its mountains. */
 const FOREST_SEED = 0x5f0e57
 const RANKING_SAMPLES = 8192
-
-/** Terrain samples per cell edge; always divides the map evenly. */
-function getSamplesPerCell(resolution: number, spacing: number): number {
-  const last = resolution - 1
-  let samples = 1
-  while (
-    samples < last &&
-    (last % samples !== 0 || samples * spacing < MIN_CELL_SIZE || last / samples > MAX_COLUMNS)
-  ) {
-    samples++
-  }
-  return samples
-}
 
 function createPatchNoise(seed: Seed): (x: number, y: number) => number {
   const forestSeed = (seedToUint32(seed) ^ FOREST_SEED) >>> 0
@@ -179,6 +166,42 @@ function clearAround(
   }
 }
 
+/** Rule out every cell that touches water or its bank. */
+function keepOffWater(
+  slope: Float32Array,
+  wet: Uint8Array,
+  columns: number,
+  cellSize: number,
+  water: WaterData,
+  size: number,
+  spacing: number,
+): void {
+  // Cells are wider than the bank, so the next one is always far enough.
+  for (let cell = 0; cell < wet.length; cell++) {
+    if (wet[cell] === 0) continue
+    const column = cell % columns
+    const row = (cell - column) / columns
+    for (let r = Math.max(0, row - 1); r <= Math.min(columns - 1, row + 1); r++) {
+      for (let c = Math.max(0, column - 1); c <= Math.min(columns - 1, column + 1); c++) {
+        slope[r * columns + c] = Infinity
+      }
+    }
+  }
+  const distance = new Float32Array(slope.length).fill(Infinity)
+  const toMeters = (point: { x: number; y: number }) => ({ x: point.x * size, y: point.y * size })
+  for (const { points } of water.rivers) {
+    for (let i = 1; i < points.length; i++) {
+      // Beds are carved at least this wide.
+      const radius = Math.max(points[i - 1].width / 2, points[i].width / 2, spacing * 0.75)
+      const [from, to] = [toMeters(points[i - 1]), toMeters(points[i])]
+      clearAround(distance, columns, cellSize, from, to, radius)
+    }
+  }
+  for (let cell = 0; cell < slope.length; cell++) {
+    if (distance[cell] < WATER_BANK) slope[cell] = Infinity
+  }
+}
+
 /** Measure a finished terrain, ski runs included. Settings are applied later. */
 export function measureForestGround(
   heightmap: Heightmap,
@@ -206,6 +229,9 @@ export function measureForestGround(
   const border = islandBorderHeight === null ? NaN : Math.fround(islandBorderHeight)
 
   const slope = new Float32Array(count)
+  const { water } = heightmap
+  /** Cells with any lake or sea in them. */
+  const wet = new Uint8Array(count)
   const height = new Float32Array(count)
   const patches = new Float32Array(count)
   const noise = createPatchNoise(seed)
@@ -237,6 +263,7 @@ export function measureForestGround(
           if (squared > steepest) steepest = squared
         }
       }
+      if (water !== undefined && (onBorder || water.cells[cell] !== 0)) wet[cell] = 1
       slope[cell] = onBorder ? Infinity : Math.sqrt(steepest) * slopePerStep
       height[cell] = highest
       patches[cell] = noise((tile.x * columns + column + 0.5) * cellSize, y)
@@ -256,6 +283,8 @@ export function measureForestGround(
     const middle = toMeters(hub)
     clearAround(clearance, columns, cellSize, middle, middle, HUB_RADIUS)
   }
+
+  if (water !== undefined) keepOffWater(slope, wet, columns, cellSize, water, size, spacing)
 
   return { columns, cellSize, slope, height, clearance, patches, ranking: rankPatchNoise(noise) }
 }

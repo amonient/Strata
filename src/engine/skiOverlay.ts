@@ -7,6 +7,11 @@ export interface SkiOverlayRenderOptions {
   height?: number
   /** Size of lines and markers; raise it for canvases with more pixels. Default 1. */
   scale?: number
+  /**
+   * Where a normalized map point is on the canvas, or null where it is hidden.
+   * Default: a map that fills the canvas.
+   */
+  project?: (point: SkiPoint) => SkiPoint | null
 }
 
 export const SKI_OVERLAY_COLORS = {
@@ -115,7 +120,7 @@ function drawHub(
 }
 
 /**
- * Draw generated ski runs and lift hubs on top of an existing 2D preview canvas.
+ * Draw generated ski runs and lift hubs on top of a finished map or 3D view.
  *
  * Pure canvas 2D drawing after the preview pixels have been painted. Runs are
  * color-coded by difficulty, top hubs are navy triangles, bottom hubs are
@@ -142,18 +147,25 @@ export function renderSkiOverlay(
   context.lineJoin = 'round'
 
   const scale = getSkiOverlayScale(skiSlopes.runs.length) * (options.scale ?? 1)
+  const project =
+    options.project ?? ((point: SkiPoint) => normalizedToCanvasPoint(point, width, height))
   for (const run of skiSlopes.runs) {
     if (run.points.length < 2) {
       continue
     }
     const baseWidth = clamp(SKI_RUN_LINE_WIDTH + (run.width - 45) / 25, 2, 3.4) * scale
     context.beginPath()
-    for (let i = 0; i < run.points.length; i++) {
-      const point = normalizedToCanvasPoint(run.points[i], width, height)
-      if (i === 0) {
-        context.moveTo(point.x, point.y)
-      } else {
+    // A run that goes behind a mountain continues as a new line after it.
+    let drawing = false
+    for (const runPoint of run.points) {
+      const point = project(runPoint)
+      if (point === null) {
+        drawing = false
+      } else if (drawing) {
         context.lineTo(point.x, point.y)
+      } else {
+        context.moveTo(point.x, point.y)
+        drawing = true
       }
     }
     context.strokeStyle = SKI_OVERLAY_COLORS.outline
@@ -165,8 +177,8 @@ export function renderSkiOverlay(
   }
 
   for (const hub of skiSlopes.hubs) {
-    const point = normalizedToCanvasPoint(hub, width, height)
-    drawHub(context, hub, point.x, point.y, scale)
+    const point = project(hub)
+    if (point !== null) drawHub(context, hub, point.x, point.y, scale)
   }
 
   context.restore()
