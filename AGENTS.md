@@ -32,6 +32,7 @@ npm run preview    # serve the production build locally
 ├── public/                       # web app manifest and app icons
 ├── unity/
 │   ├── SkiRunGizmos.cs           # Unity script that draws the exported ski, forest and water data as gizmos
+│   ├── StrataImporter.cs         # Unity editor window that imports a set of terrains
 │   └── StrataTextures.cs         # Unity script that paints a terrain with the exported ground surfaces
 ├── scripts/
 │   ├── skiReport.ts              # npm run ski:report
@@ -44,6 +45,10 @@ npm run preview    # serve the production build locally
     ├── presets.test.ts           # seed parsing, preset matching, param builder tests
     ├── presetFile.ts             # JSON preset export/import schema, validation, filename + download
     ├── presetFile.test.ts        # preset round-trip, fallback validation, filename tests
+    ├── saveTerrainSet.ts         # makes several terrains and saves them as a set, with its list
+    ├── saveTerrainSet.test.ts
+    ├── useSaveSeveral.ts         # state of saving several terrains
+    ├── folder.ts                 # the folder the user picks (Edge and Chrome)
     ├── skiSummary.ts             # plain-word summary of missing runs and unused hubs
     ├── skiSummary.test.ts
     ├── format.ts                 # duration / file-size display helpers
@@ -61,6 +66,7 @@ npm run preview    # serve the production build locally
     │   ├── PreviewPanel.tsx      # terrain view: 3D / Map / Heights canvas, camera, legend, hub placement
     │   ├── TileGrid.tsx          # 5x5 mini-map of neighbouring terrains
     │   ├── ExportPanel.tsx       # save buttons, values to enter in Unity, file options
+    │   ├── SaveSeveral.tsx       # part of the export panel that saves several terrains
     │   ├── settings.tsx          # shared group, switch, Advanced and button styles
     │   ├── SliderField.tsx       # label, typed number with unit, and slider
     │   └── SegmentedControl.tsx  # joined toggle buttons
@@ -98,6 +104,9 @@ npm run preview    # serve the production build locally
         ├── exportRaw.ts          # 16-bit Unity .raw encoder, filenames, download
         ├── exportSkiData.ts      # ski runs, hubs, forests and water as JSON in Unity terrain space
         ├── exportSurfaces.ts     # ground surfaces as a binary .bytes file for Unity
+        ├── terrainFiles.ts       # files of one terrain in a set, and the list Unity reads
+        ├── terrainFilesClient.ts # main-thread API of the files worker
+        ├── terrainFiles.worker.ts # makes those files
         ├── renderPreview.ts      # fast grayscale / hillshade 2D preview + resampleHeightmap
         ├── renderPreview3d.ts    # pure Canvas 2D 3D preview: 128 to 1025 grid, flat-shaded mesh, rasterizer
         ├── heightmapWorkerClient.ts # main-thread worker API
@@ -118,6 +127,7 @@ npm run preview    # serve the production build locally
         ├── exportRaw.test.ts
         ├── exportSkiData.test.ts
         ├── exportSurfaces.test.ts
+        ├── terrainFiles.test.ts
         ├── forests.test.ts
         ├── surfaces.test.ts
         ├── water.test.ts
@@ -314,6 +324,12 @@ Surfaces say what the ground is made of, for Unity's terrain textures. The UI ca
   - `unity/SkiRunGizmos.cs` reads this file; change both together. Keep its class name and the `skiData` and `lift` fields, because scenes refer to them. Files without forests or water must keep loading. Other scripts may call `IsForest` and `IsWater`.
   - `y` is interpolated bilinearly from the 16-bit heights the `.raw` holds, not from the finer Float32 samples. `length` is the horizontal length.
 - **Ground surfaces (`exportSurfaces.ts`):** `downloadSurfaces` saves a `SurfaceMap` under the `.raw` filename with a `.bytes` ending, which Unity loads as a `TextAsset`. Little-endian: `STEX`, uint16 version, uint16 number of surfaces, uint32 points along an edge, float32 map size in metres, then one byte per surface for every point, from the south-west corner eastwards and then north. `unity/StrataTextures.cs` reads this file; change both together, raise `SURFACE_FILE_VERSION` when the layout changes, and keep its class and field names, because scenes refer to them.
+- **Terrain sets (`terrainFiles.ts`, `saveTerrainSet.ts`):** several terrains saved into a folder `Strata Terrains` that the user picks. `unity/StrataImporter.cs` reads the list; change both together and raise `TERRAIN_LIST_VERSION` when a field changes meaning or goes away.
+  - Files are `terrain.raw`, `.json` and `.bytes`, with `_tile-e2-n1` and so on for neighbours, and always equal single saves with the default file options. They leave out the seed, so a new version replaces the old one and Unity keeps its references.
+  - `strata-terrains.json` is the list: `{ format: "strata-terrains", version: 1, resolution, mapSize, worldHeight, settings, terrains: [{ x, y, raw, skiData, textures }] }`, with empty names where there is no file. While it is there, every file it names must be complete and from the same settings. So it goes before the first file is written and comes back last.
+  - `strata-unfinished.json` has the same shape and names the finished terrains of a save that has not ended, so that it can be continued. Unity ignores it.
+  - `settingsKey` decides whether two sets fit together; add settings there that change any file. Never delete other files in the folder.
+  - Terrains for a set are made with `keep: false`, because their buffers move to the files worker. The remembered terrain of `heightmapWorkerClient.ts` must never be transferred.
 - **Unity Terrain Import Raw checklist (also documented at the top of `exportRaw.ts`):**
   - Depth: **16 Bit** (headerless unsigned 16-bit; file size must be `resolution * resolution * 2`).
   - Resolution: exact exported `width x height`. Supported presets use Unity's standard power-of-two + 1 sizes (`33`, `65`, `129`, `257`, `513`, `1025`, `2049`, `4097`), and the importer field must match the file.
@@ -346,7 +362,7 @@ Surfaces say what the ground is made of, for Unity's terrain textures. The UI ca
 - **Hub placement:** a toggle (`handleHubPlacementModeChange`) that switches to the map and turns `skiShowOverlay` on; `handlePlaceManualHub` appends a hub with a unique `manual-<kind>-<n>` ID and clamped `[0, 1]` coordinates. It ends when ski runs are turned off, hubs become automatic, another group, the 3D view or the export panel opens, or a preset is picked or opened. Neighbours cannot have manual hubs.
 - **Neighbouring terrains (`TileGrid.tsx`):** a mini-map in the corner of the view: one canvas of the whole grid under 25 buttons (north up, `aria-pressed`, arrow keys move the focus), with the selected place in `data-testid="tile-readout"`. `App.tsx` keeps `tile` in state and in `generationParams`, so a click generates that terrain like any other change; the grid preview has its own key without the tile and its own worker call. The selection stays when settings change.
 - **Terrain view (`PreviewPanel.tsx`):** one segmented control picks **3D**, **Map** (hillshade) or **Heights** (grayscale). `placeCanvas` gives 3D the whole view and centres a square map clear of the legend and mini-map; a `ResizeObserver` redraws it. 3D uses true proportions: `terrainHeightScale` is the summit height divided by the map size, clamped to the renderer's range. **Detail** (`view-3d-detail`, `previewDetail` in `App.tsx`, `preview.detail` in settings files) sets the mesh size, 128 by default; above `MOVING_TERRAIN_3D_GRID_SIZE` (257) that coarser mesh stands in until the camera has been still for `SETTLE_MS`. The field is resampled once per heightmap and detail; the camera never causes a redraw of the map. Dragging orbits, right-, middle- or Shift-drag pans, the wheel zooms (native non-passive listener), and double-click or **Reset view** goes back to the start. Runs and forests are drawn in every view: on the map with `renderSurfaceOverlay`, `renderForestOverlay`, then water, then `renderSkiOverlay`; in 3D with the `paint` and `tints` options of `renderTerrain3D`, then `renderRivers` and `renderSkiOverlay` with its projector. The legend (`ski-run-legend`, `forest-legend`, `water-legend`) shows in every view, `surface-legend` in 3D and Map. The view never applies export flags, and export always encodes `result.heightmap`, never canvas pixels.
-- **Export panel (`ExportPanel.tsx`):** opens in place of the settings group. **Save terrain** is enabled only when `status === 'ready'`; **Save ski, forest and water data** also needs `hasSkiData(result.heightmap, forest)`, and **Save textures** needs Textures to be on. They use the seed stored with the result and `resultWorldHeight`, so the files always match the terrain on screen. **Enter these in Unity** lists the Import Raw values, Terrain Size and Transform position (`data-testid="unity-terrain-position"`, `x = tile.x * size`, `z = -tile.y * size`) and follows the resolution and file options at once. **File options** hold byte order (Windows by default) and **Flip rows for Unity** (on by default). Keep `index.html`'s inline SVG favicon so there is no missing-asset 404.
+- **Export panel (`ExportPanel.tsx`):** opens in place of the settings group. **Save terrain** is enabled only when `status === 'ready'`; **Save ski, forest and water data** also needs `hasSkiData(result.heightmap, forest)`, and **Save textures** needs Textures to be on. They use the seed stored with the result and `resultWorldHeight`, so the files always match the terrain on screen. **Save several terrains** (`SaveSeveral.tsx`) shows one line instead of its controls without `showDirectoryPicker`. Its state lives in `useSaveSeveral`, called by `App.tsx`, so closing the panel or changing settings does not disturb a save. **Enter these in Unity** lists the Import Raw values, Terrain Size and Transform position (`data-testid="unity-terrain-position"`, `x = tile.x * size`, `z = -tile.y * size`) and follows the resolution and file options at once. **File options** hold byte order (Windows by default) and **Flip rows for Unity** (on by default). Keep `index.html`'s inline SVG favicon so there is no missing-asset 404.
 
 ## Engine and worker rules
 
@@ -357,4 +373,4 @@ Surfaces say what the ground is made of, for Unity's terrain textures. The UI ca
 - **Several cores (`samplePool.ts`, `sampling.ts`):** sampling the raw field is the slowest part of a large map, and every sample depends only on its own position. `countHelpers` picks 2-8 helpers from `navigator.hardwareConcurrency` and the map size, or none on one core, on small maps and where the browser does not tell. Helpers take bands of rows one at a time, so slow cores do not hold up fast ones. The number of cores must never affect the result. If helpers cannot start or one fails, `sampleInParallel` resolves to null and the main worker samples everything itself; keep that fallback. Erosion and ski runs stay on one core because each step depends on the ones before.
 - **Reuse:** `heightmapWorkerClient.ts` keeps the latest terrain from before ski runs, so changing ski settings only makes the runs again. `terrainKey` decides whether it still fits; it counts every field that is not named `ski*` or known to be harmless. Raw samples and reused terrain are options of `generateTerrain` that save work and never change its result.
 - **Route search speed (`skiRouting.ts`):** `expand` runs millions of times per map. Keep it a function of its own with no calls through changing closures, or the engine stops optimising it. A search leaves notes in `blocked` that later searches read, so skipping or reordering searches can change the runs.
-- Keep `npm test` green when changing noise, shaping order, seeding, export layout, preview sampling, ski generation, ski overlay, starter presets, or preset file schema; add cases for new behavior and preserve the exact `[width, height, Float32Array]` (plus optional `skiSlopes`) contract. `npm test` runs all twenty-five test files listed in `package.json` (heightmap engine, ski slopes, map scale, mountain layout, neighbouring terrains, shared sampling, water, ski measurements, ski blending, ski checks, ski profiles, ski routing, mountain softening, export, ski data export, surface export, forests, ground surfaces, 2D preview, 3D preview, water overlay, ski overlay, presets, preset file, ski summary).
+- Keep `npm test` green when changing noise, shaping order, seeding, export layout, preview sampling, ski generation, ski overlay, starter presets, or preset file schema; add cases for new behavior and preserve the exact `[width, height, Float32Array]` (plus optional `skiSlopes`) contract. `npm test` runs all twenty-seven test files listed in `package.json` (heightmap engine, ski slopes, map scale, mountain layout, neighbouring terrains, shared sampling, water, ski measurements, ski blending, ski checks, ski profiles, ski routing, mountain softening, export, ski data export, surface export, files of terrain sets, forests, ground surfaces, 2D preview, 3D preview, water overlay, ski overlay, presets, preset file, saving terrain sets, ski summary).

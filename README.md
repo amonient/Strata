@@ -121,6 +121,7 @@ The terrain fills the window. Pick a group of settings on the left and change it
 8. **Look around.** Switch between **3D**, **Map** and **Heights**. In 3D, drag to turn, scroll to zoom, and right-drag or Shift-drag to move. **Detail** makes the 3D view finer, up to 1025 × 1025; while you turn a fine view it is drawn more coarsely. Ski runs, lift hubs, forests and water are drawn in every view; textures in 3D and Map.
 9. **Neighbours.** The small map in the corner shows your terrain in the centre and what lies around it. Click a cell to make that neighbour at full size. Edges match exactly, so terrains join in Unity without seams. Ski runs stay within their own terrain.
 10. **Export.** **Save terrain** saves the `.raw` file, and **Save ski, forest and water data** saves the runs, lift hubs, forests, rivers and lakes as JSON with the same name. **Save textures** saves the ground surfaces as a `.bytes` file. The panel lists every value to enter in Unity, including the position of a neighbour. Byte order and row order are under **File options**.
+11. **Save several terrains.** Under **Export**, choose any of the 25 terrains and save them straight into a Unity project, ready to [import together](#several-terrains-in-unity). This needs Edge or Chrome.
 
 The same settings and seed always make the same terrain. Rarely needed settings are under **Advanced** in each group.
 
@@ -148,6 +149,22 @@ The Inspector can hide the runs, the forests, or just the forest fill or outline
 - Texture maps have at most 2048 × 2048 points, about 8 m apart on a 16 km map, so the edges of pistes look softer there.
 - Snow lines meet across neighbouring terrains. Rock and scree can be slightly off at a border, because each terrain only knows the slope on its own side.
 - Unity's URP and Built-in terrain shaders draw four layers at a time, so more than four cost more. Surfaces that a terrain does not have are left out.
+
+## Several terrains in Unity
+
+[`unity/StrataImporter.cs`](unity/StrataImporter.cs) imports everything that **Save several terrains** saved, and puts the terrains side by side.
+
+1. Copy `StrataImporter.cs`, `SkiRunGizmos.cs` and `StrataTextures.cs` from [`unity`](unity) into your project's `Assets` folder, replacing older versions.
+2. In Strata, open **Export**, choose the terrains and press **Choose folder and save**. Pick the `Assets` folder. The files go into a folder **Strata Terrains** in it.
+3. In Unity, open the scene and choose **Strata > Import terrains**. If you saved textures, choose a Terrain Layer for each surface. Press **Import**.
+
+To update the terrains, save them again and import again. Good to know:
+
+- The terrains in the scene are updated in place. Objects and trees on them stay, but may need moving. Import asks before it replaces textures, and cannot be undone.
+- With the same settings, saving adds to the terrains in the folder, and continues a save that you stopped. With other settings, Strata asks before it replaces them.
+- Unity cannot import a set until all of it is saved.
+- Terrains that are no longer in the set stay in your scene, and Import names them.
+- The files are always in the byte and row order that the importer expects, whatever **File options** say. `strata-settings.json` holds the settings, and Strata can open it.
 
 ## Engine
 
@@ -180,6 +197,7 @@ import {
 - `measureForestGround(heightmap, options)` and `placeForests(ground, settings)` in `forests.ts` find the forest areas of a finished terrain.
 - `measureSurfaceGround(heightmap, options)` and `placeSurfaces(ground, settings)` in `surfaces.ts` work out the ground surfaces of a finished terrain; `encodeSurfaces` in `exportSurfaces.ts` turns them into the file for Unity.
 - `createSkiDataDocument(heightmap, worldHeight, forest?)` in `exportSkiData.ts` describes the ski runs, lift hubs, forest areas and water in Unity terrain space; `downloadSkiData` saves them as `mountain_2049x2049_seed-1234.json`.
+- `saveTerrainSet(options)` in `saveTerrainSet.ts` makes several terrains and saves their files and list into a folder; `createTerrainFiles` in `terrainFiles.ts` makes the files of one.
 - `renderPreview(canvas, heightmap, options?)` draws a fast grayscale or directional hillshade `ImageData` preview, area-downsampling large maps to the canvas size. `resampleHeightmap(heightmap, width, height)` exposes that same area-average/bilinear resampling for other previews.
 - `createTerrain3DField(heightmap)` downsamples a heightmap to at most 128 × 128 (or the size passed second, up to 1025 in the app), `createTerrain3DMesh(field, { terrainHeightScale })` builds a pre-lit flat-shaded triangle mesh with vertical relief as a fraction of terrain width, and `renderTerrain3D(canvas, mesh, view, options?)` software-rasterizes it on a plain 2D canvas with orbit (`yaw`, `pitch`), `zoom`, and `panX`/`panY` camera state plus cached frame buffers. `renderTerrain3DPixels(mesh, view, width, height)` is the DOM-free core.
 - `generateSkiSlopes.ts` exports `applySkiSlopes` and `countRequestedRuns`, and `skiOverlay.ts` provides `renderSkiOverlay`, difficulty colors, and normalized/pointer coordinate mapping for the 2D preview.

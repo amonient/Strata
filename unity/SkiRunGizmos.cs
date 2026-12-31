@@ -269,6 +269,9 @@ public class SkiRunGizmos : MonoBehaviour
         forestTerrain = null;
     }
 
+    // A new version of the same file does not look different, so read it again after any change.
+    void OnValidate() => loaded = null;
+
     void OnDisable()
     {
         ClearForestShapes();

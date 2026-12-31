@@ -31,7 +31,7 @@ Getting all 25 terrains into Unity takes 25 clicks, up to 75 saves and 25 import
 ### Saving over an earlier set *(builder's call)*
 
 - With other settings: Strata asks first. The new list holds only the new terrains. Files of other terrains stay in the folder but are no longer listed.
-- With the same settings: no question, and the terrains are added to the list. A cancelled save can be continued this way.
+- With the same settings: no question, and the terrains are added to the list. A cancelled save can be continued this way: `strata-unfinished.json` names the terrains that are finished.
 - The list of terrains is taken away first and written last, so an unfinished set cannot be imported. If a save with the same settings stops early, the earlier list is put back, because its files are still right.
 
 ## Unity
@@ -46,7 +46,7 @@ Getting all 25 terrains into Unity takes 25 clicks, up to 75 saves and 25 import
 ## Limits
 
 - Edge and Chrome only.
-- All 25 terrains with everything on take about 2 minutes at 4 km, 2-3 minutes at 8 km and 5 minutes at 16 km, estimated from single terrains, and about 200 MB, 800 MB and 1.4 GB.
+- All 25 terrains with everything on took about 1 minute at 4 km (measured) and would take about 3 minutes at 16 km (from three terrains). They need about 200 MB at 4 km, 800 MB at 8 km and 1.4 GB at 16 km.
 
 ## Approaches
 
