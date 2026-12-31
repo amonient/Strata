@@ -1,7 +1,5 @@
 <p align="center">
-  <source media="(prefers-color-scheme: dark)" srcset="Strata_Light.png" width="260"> 
-  <source media="(prefers-color-scheme: light)" srcset="Strata_Dark.png" width="260">
-  <img alt="Strata Logo" src="Strata_Light.png" width="260">
+  <img alt="Strata Logo" src="Strata_Uni.png" width="260">
 </p>
 
 <h1 align="center">Strata</h1>
