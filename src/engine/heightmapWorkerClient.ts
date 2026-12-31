@@ -56,11 +56,15 @@ export function generateThumbnailInWorker(params: TerrainParams): Promise<Height
  * The slowest part of a large map, sampling the mountains, is shared between
  * helpers on as many cores as the machine has to spare. How many that are, and
  * whether they can be used at all, never changes the result.
+ *
+ * With `keep` off, the terrain is not remembered for the next change to the ski
+ * runs. The caller may then transfer its buffer to somewhere else.
  */
 export async function generateHeightmapInWorker(
   params: TerrainParams,
   signal?: AbortSignal,
   onProgress?: (progress: SkiProgress) => void,
+  { keep = true }: { keep?: boolean } = {},
 ): Promise<Heightmap> {
   const key = terrainKey(params)
   const keyOfCentre = centreKey(params)
@@ -86,7 +90,7 @@ export async function generateHeightmapInWorker(
   const { heightmap, centre, withoutRuns } = await runWorker(request, transfer, signal, onProgress)
   if (centre !== undefined) {
     latestCentre = { key: keyOfCentre, centre }
-    if (request.withoutRuns === undefined) {
+    if (keep && request.withoutRuns === undefined) {
       latestTerrain = { key, data: withoutRuns ?? heightmap.data, centre, water: heightmap.water }
     }
   }
