@@ -270,6 +270,8 @@ export function placeSurfaces(ground: SurfaceGround, settings: SurfaceSettings):
   const { columns, slope, height, piste, water, ragged } = ground
   const { snowLine, rockFrom, screeFrom, softness } = settings
   const edgeBlend = softness * EDGE_BLEND
+  // Any wider, and the blend would reach into the water and mix the beds with other surfaces.
+  const shoreBlend = Math.min(edgeBlend, 2 * WATER_BANK)
   const slopeBlend = softness * SLOPE_BLEND
   const snowBlend = softness * SNOW_BLEND
   const hasScree = screeFrom < rockFrom
@@ -279,7 +281,7 @@ export function placeSurfaces(ground: SurfaceGround, settings: SurfaceSettings):
   const totals = new Float64Array(layers)
   const covers = new Float64Array(layers - 1)
   for (let point = 0, at = 0; point < slope.length; point++, at += layers) {
-    covers[0] = ramp(WATER_BANK - water[point], edgeBlend)
+    covers[0] = ramp(WATER_BANK - water[point], shoreBlend)
     covers[1] = ramp(-piste[point], edgeBlend)
     covers[2] = ramp(slope[point] - rockFrom, slopeBlend)
     // The ends of the slider mean everywhere and nowhere, without a soft edge.

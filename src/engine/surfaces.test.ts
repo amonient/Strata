@@ -153,6 +153,19 @@ describe('ground surfaces', () => {
     assert.equal(weight(map, 'shore', 100, 64), 0)
   })
 
+  it('keeps beds fully shore however soft the edges are', () => {
+    const seaLevel = Math.fround(0.1)
+    const island = makeHeightmap((column) => (column < 20 ? 0.1 : 0.2))
+    for (const softness of [0.3, 0.75, 1]) {
+      const map = place({ ...island, water: { ...water, seaLevel } }, { ...CRISP, softness })
+      assert.equal(weight(map, 'shore', 10, 100), 1, `sea at ${softness}`)
+      assert.equal(weight(map, 'shore', 64, 63), 1, `river at ${softness}`)
+      assert.equal(weight(map, 'shore', 100, 100), 0, `land at ${softness}`)
+    }
+    const lake = place({ ...flat(0.2), water }, { ...CRISP, softness: 1 })
+    assert.equal(weight(lake, 'shore', 18, 18), 1)
+  })
+
   it('has no piste or shore without runs and water', () => {
     const { shares } = place(flat(0.2), CRISP)
     assert.deepEqual([shares.piste, shares.shore, shares.grass], [0, 0, 1])
