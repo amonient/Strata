@@ -117,15 +117,20 @@ export async function saveTerrainSet({
     terrains: [...terrains].sort((a, b) => a.y - b.y || a.x - b.x),
   })
 
-  const earlier = await readOwn(LIST_FILE)
-  const unfinished = new Map<string, ListedTerrain>()
-  for (const terrain of (await readOwn(UNFINISHED_FILE))?.terrains ?? []) {
-    const names = [terrain.raw, terrain.skiData, terrain.textures].filter((name) => name !== '')
-    const present = await Promise.all(names.map((name) => folder.has(name)))
-    if (present.every(Boolean)) unfinished.set(placeOf(terrain), terrain)
+  /** The terrains by their place, without those whose files are gone. */
+  async function findComplete(terrains: readonly ListedTerrain[] = []) {
+    const complete = new Map<string, ListedTerrain>()
+    for (const terrain of terrains) {
+      const names = [terrain.raw, terrain.skiData, terrain.textures].filter((name) => name !== '')
+      const present = await Promise.all(names.map((name) => folder.has(name)))
+      if (present.every(Boolean)) complete.set(placeOf(terrain), terrain)
+    }
+    return complete
   }
-  const finished = new Map(earlier?.terrains.map((terrain) => [placeOf(terrain), terrain]))
-  for (const [place, terrain] of unfinished) finished.set(place, terrain)
+
+  const earlier = await readOwn(LIST_FILE)
+  const unfinished = await findComplete((await readOwn(UNFINISHED_FILE))?.terrains)
+  const finished = new Map([...(await findComplete(earlier?.terrains)), ...unfinished])
 
   signal?.throwIfAborted()
   try {

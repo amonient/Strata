@@ -118,6 +118,14 @@ describe('saving a set of terrains', () => {
     assert.deepEqual(folder.places, [[0, 0]])
   })
 
+  it('does not list an earlier terrain whose files are gone', async () => {
+    const folder = new MemoryFolder()
+    await save(folder, [at(0, 0), at(1, 0)]).saving
+    folder.files.delete('terrain_tile-e1.raw')
+    await save(folder, [at(0, 0)]).saving
+    assert.deepEqual(folder.places, [[0, 0]])
+  })
+
   it('starts again with other settings', async () => {
     const folder = new MemoryFolder()
     const textured = makeState({ textures: { ...DEFAULT_SURFACES, enabled: true } })

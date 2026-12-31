@@ -37,9 +37,18 @@ public class StrataImporter : EditorWindow
 
     void OnEnable() => Refresh();
 
+    // The set may have been saved again in the meantime.
+    void OnFocus() => FindSets();
+
     void Refresh()
     {
         AssetDatabase.Refresh();
+        message = null;
+        FindSets();
+    }
+
+    void FindSets()
+    {
         string current = chosen < lists.Length ? lists[chosen] : null;
         lists = FindLists();
         chosen = Mathf.Max(0, Array.IndexOf(lists, current));
@@ -53,9 +62,13 @@ public class StrataImporter : EditorWindow
 
     void ReadChosen()
     {
-        message = null;
-        list = chosen < lists.Length ? Read(lists[chosen], out message) : null;
-        messageType = MessageType.Error;
+        string problem = null;
+        list = chosen < lists.Length ? Read(lists[chosen], out problem) : null;
+        if (problem != null)
+        {
+            message = problem;
+            messageType = MessageType.Error;
+        }
         if (list == null) return;
         // Layers chosen earlier, from the terrains that are there already.
         foreach (var textures in FindInScene(Path.GetDirectoryName(lists[chosen]), list).Values
@@ -80,6 +93,7 @@ public class StrataImporter : EditorWindow
             if (next != chosen)
             {
                 chosen = next;
+                message = null;
                 ReadChosen();
             }
         }
@@ -95,22 +109,31 @@ public class StrataImporter : EditorWindow
                     layers[i] = (TerrainLayer)EditorGUILayout.ObjectField(ObjectNames.NicifyVariableName(Surfaces[i]), layers[i], typeof(TerrainLayer), false);
             }
             EditorGUILayout.Space();
-            if (GUILayout.Button("Import")) ImportChosen(textured);
+            if (GUILayout.Button("Import")) ImportChosen();
         }
         if (!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message, messageType);
         EditorGUILayout.EndScrollView();
     }
 
-    void ImportChosen(bool textured)
+    void ImportChosen()
     {
+        ReadChosen();
+        if (list == null) return;
         bool replaceTextures = true;
-        if (textured && FindInScene(Path.GetDirectoryName(lists[chosen]), list).Count > 0)
+        string folder = Path.GetDirectoryName(lists[chosen]);
+        var updated = list.terrains.Where(listed => HasData(folder, listed)).ToArray();
+        if (updated.Length > 0)
         {
-            int answer = EditorUtility.DisplayDialogComplex("Import terrains",
-                "Some of these terrains are in the scene already. Replace their textures too? Anything painted by hand is lost. Importing cannot be undone.",
-                "Replace textures", "Cancel", "Keep textures");
-            if (answer == 1) return;
-            replaceTextures = answer == 0;
+            const string question = "Some of these terrains were imported before. Their heights are replaced in every scene that uses them, and this cannot be undone.";
+            if (updated.Any(listed => listed.textures != ""))
+            {
+                int answer = EditorUtility.DisplayDialogComplex("Import terrains",
+                    question + "\n\nReplace their textures too? Anything painted by hand is lost.",
+                    "Replace textures", "Cancel", "Keep textures");
+                if (answer == 1) return;
+                replaceTextures = answer == 0;
+            }
+            else if (!EditorUtility.DisplayDialog("Import terrains", question, "Import", "Cancel")) return;
         }
         bool done = Import(lists[chosen], layers, replaceTextures, out message);
         messageType = done ? MessageType.Info : MessageType.Error;
@@ -118,16 +141,21 @@ public class StrataImporter : EditorWindow
     }
 
     /// Import a set without asking anything. Layers are in the order shore, piste, rock, snow, scree,
-    /// grass. With replaceTextures off, terrains that are in the scene already keep theirs.
+    /// grass. With replaceTextures off, terrains imported before keep theirs, in every scene.
     /// Returns false, having changed nothing, if a file or layer is missing.
     public static bool Import(string listPath, TerrainLayer[] layers, bool replaceTextures, out string message)
     {
+        if (EditorApplication.isPlayingOrWillChangePlaymode)
+        {
+            message = "Leave Play mode first.";
+            return false;
+        }
         AssetDatabase.Refresh();
         string folder = Path.GetDirectoryName(listPath).Replace('\\', '/');
         var list = Read(listPath, out message);
         if (list == null) return false;
         var existing = FindInScene(folder, list);
-        bool Paints(Listed listed) => listed.textures != "" && (replaceTextures || !existing.ContainsKey(listed.raw));
+        bool Paints(Listed listed) => listed.textures != "" && (replaceTextures || !HasData(folder, listed));
         message = FindProblem(folder, list, layers, Paints);
         if (message != null) return false;
 
@@ -215,6 +243,9 @@ public class StrataImporter : EditorWindow
 
     static string AssetPath(string folder, Listed listed) => $"{folder}/{Path.GetFileNameWithoutExtension(listed.raw)}.asset";
 
+    /// Whether an earlier import made this terrain, also for another scene: painting is in its data.
+    static bool HasData(string folder, Listed listed) => File.Exists(AssetPath(folder, listed));
+
     /// Terrains of the open scene that an earlier import made, by the name of their .raw file.
     static Dictionary<string, Terrain> FindInScene(string folder, TerrainList list)
     {
@@ -239,6 +270,7 @@ public class StrataImporter : EditorWindow
         if (data == null)
         {
             data = new TerrainData();
+            data.SetDetailResolution(1024, 32); // as in Unity's own new terrains; 0 allows no grass
             AssetDatabase.CreateAsset(data, assetPath);
         }
         if (data.heightmapResolution != list.resolution) data.heightmapResolution = list.resolution;

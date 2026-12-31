@@ -160,7 +160,7 @@ The Inspector can hide the runs, the forests, or just the forest fill or outline
 
 To update the terrains, save them again and import again. Good to know:
 
-- The terrains in the scene are updated in place. Objects and trees on them stay, but may need moving. Import asks before it replaces textures, and cannot be undone.
+- The terrains in the scene are updated in place. Objects and trees on them stay, but may need moving. Import asks before it replaces heights and textures of terrains imported before, in any scene, and cannot be undone.
 - With the same settings, saving adds to the terrains in the folder, and continues a save that you stopped. With other settings, Strata asks before it replaces them.
 - Unity cannot import a set until all of it is saved.
 - Terrains that are no longer in the set stay in your scene, and Import names them.

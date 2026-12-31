@@ -61,9 +61,9 @@ export function useSaveSeveral(captureState: () => PresetFileState): SaveSeveral
     setStatus({ kind: 'idle', message, failed })
   }
 
-  function fail(error: unknown) {
-    const reason = error instanceof Error ? error.message : String(error)
-    end(`Could not save the terrains: ${reason}`, true)
+  function fail(error: unknown, left = '') {
+    const reason = (error instanceof Error ? error.message : String(error)).replace(/\.?$/, '.')
+    end(`Could not save the terrains: ${reason} ${left}`.trim(), true)
   }
 
   async function run({ state, tiles: chosen, folder }: Job) {
@@ -87,16 +87,12 @@ export function useSaveSeveral(captureState: () => PresetFileState): SaveSeveral
       const count = chosen.length === 1 ? '1 terrain' : `${chosen.length} terrains`
       end(`Saved ${count} to ${SET_FOLDER}. In Unity, choose Strata > Import terrains.`)
     } catch (error) {
-      if (!signal.aborted) {
-        fail(error)
-        return
-      }
       const complete = await folder.has(LIST_FILE).catch(() => false)
-      end(
-        complete
-          ? 'Stopped. The terrains you had before are still there.'
-          : 'Stopped. The set is not complete, so Unity will not import it. Save again with the same settings to continue.',
-      )
+      const left = complete
+        ? 'The terrains you had before are still there.'
+        : 'The set is not complete, so Unity will not import it. Save again with the same settings to continue.'
+      if (signal.aborted) end(`Stopped. ${left}`)
+      else fail(error, left)
     }
   }
 
