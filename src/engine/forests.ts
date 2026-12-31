@@ -102,11 +102,16 @@ const PATCH_LAYERS = [
 const FOREST_SEED = 0x5f0e57
 const RANKING_SAMPLES = 8192
 
-function createPatchNoise(seed: Seed): (x: number, y: number) => number {
-  const forestSeed = (seedToUint32(seed) ^ FOREST_SEED) >>> 0
-  const permutation = createPermutation(forestSeed)
-  const random = mulberry32(forestSeed)
-  const layers = PATCH_LAYERS.map(({ size, weight }) => ({
+/** Smooth noise at a place in metres. `salt` gives each use its own pattern of the same seed. */
+export function createPatchNoise(
+  seed: Seed,
+  salt: number,
+  patchLayers: readonly { readonly size: number; readonly weight: number }[],
+): (x: number, y: number) => number {
+  const patchSeed = (seedToUint32(seed) ^ salt) >>> 0
+  const permutation = createPermutation(patchSeed)
+  const random = mulberry32(patchSeed)
+  const layers = patchLayers.map(({ size, weight }) => ({
     frequency: 1 / size,
     weight,
     offsetX: random() * 256,
@@ -234,7 +239,7 @@ export function measureForestGround(
   const wet = new Uint8Array(count)
   const height = new Float32Array(count)
   const patches = new Float32Array(count)
-  const noise = createPatchNoise(seed)
+  const noise = createPatchNoise(seed, FOREST_SEED, PATCH_LAYERS)
   for (let row = 0, cell = 0; row < columns; row++) {
     const y = (tile.y * columns + row + 0.5) * cellSize
     for (let column = 0; column < columns; column++, cell++) {
