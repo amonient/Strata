@@ -21,6 +21,16 @@
   <img alt="Strata Screenshots" src="Strata_Screenshots.png">
 </picture>
 
+# Install as an app
+
+Open **https://amonient.github.io/Strata/** in Edge or Chrome and press the install icon at the right of the address bar (in Edge also **⋯ > More tools > Apps > Install this site as an app**). Strata then has its own window, icon and Start menu entry.
+
+- It works offline after the first visit. All terrain is made on your own computer and nothing is uploaded.
+- New versions are downloaded while Strata is open and used the next time you start it, after closing all its windows.
+- Saved terrain goes to your Downloads folder, as in the browser.
+
+To run it from the source code instead, continue below.
+
 # Installation
 
 ### Prerequisites
@@ -78,7 +88,11 @@ npm run build      # typecheck and create the production build in dist/
 npm run preview    # serve the production build after building
 ```
 
-Open the URL printed by the preview command to view the production build.
+Open the URL printed by the preview command to view the production build. The preview stores itself for offline use too, so after a new build close all its tabs and open it again to see the changes.
+
+### Publish the app
+
+Every push to `main` builds Strata and publishes it on GitHub Pages (`.github/workflows/deploy.yml`). This needs one setting in the GitHub repository: **Settings > Pages > Source: GitHub Actions**.
 
 ### Troubleshooting
 

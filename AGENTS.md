@@ -27,11 +27,14 @@ npm run preview    # serve the production build locally
 ├── tsconfig.json                 # solution-style references
 ├── tsconfig.app.json             # strict config for src/
 ├── tsconfig.node.json            # strict config for vite.config.ts
-├── vite.config.ts                # React + Tailwind Vite plugins
+├── vite.config.ts                # React, Tailwind and offline Vite plugins
+├── .github/workflows/deploy.yml  # publishes the app on GitHub Pages after a push to main
+├── public/                       # web app manifest and app icons
 ├── unity/
 │   └── SkiRunGizmos.cs           # Unity script that draws the exported ski, forest and water data as gizmos
 ├── scripts/
-│   └── skiReport.ts              # npm run ski:report
+│   ├── skiReport.ts              # npm run ski:report
+│   └── offlinePlugin.ts          # Vite plugin that writes the service worker (sw.js)
 └── src/
     ├── main.tsx                  # React entry
     ├── App.tsx                   # main generator UI: state, worker orchestration, export
@@ -116,6 +119,15 @@ npm run preview    # serve the production build locally
         ├── renderPreview3d.test.ts
         └── skiOverlay.test.ts
 ```
+
+## Installable app
+
+Strata is published at https://amonient.github.io/Strata/ and can be installed from Edge or Chrome. It stays a static site: no backend, and nothing is uploaded.
+
+- **Addresses are relative** (`base: './'`), because GitHub Pages serves the app from `/Strata/`. Never use addresses that start with `/` in code.
+- `scripts/offlinePlugin.ts` writes `dist/sw.js` after every build, with all built files and a version made from their contents. The service worker answers from that copy only. A new version waits until all windows are closed, so that an open window never mixes two versions; do not add `skipWaiting`.
+- `main.tsx` registers it in production builds only, never in `npm run dev`. `npm run preview` does use it: close its tabs after a new build.
+- Cache names start with `strata-`; only those are ever deleted, because other sites share the address.
 
 ## Core types (`src/types/terrain.ts`)
 
