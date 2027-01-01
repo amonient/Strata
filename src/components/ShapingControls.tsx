@@ -13,7 +13,7 @@ interface Setting extends Omit<SliderFieldProps, 'value' | 'onChange'> {
 }
 
 const PERCENT = { step: 0.01, unit: '%', factor: 100 }
-/** Erosion passes when erosion is switched on. */
+/** Erosion passes when rockslides are switched on. */
 const FIRST_EROSION = 8
 
 const MOUNTAINS: readonly Setting[] = [
@@ -54,6 +54,12 @@ const COAST_MORE: readonly Setting[] = [
   { key: 'islandBorderHeight', id: 'param-island-border-height', label: 'Height around island', min: 0, max: 1, ...PERCENT },
   { key: 'islandFalloff', id: 'param-island-falloff', label: 'Shore curve', min: 0.1, max: 5, step: 0.1 },
   { key: 'islandNoiseWarp', id: 'param-island-noise-warp', label: 'Bend shoreline', min: 0, max: 0.5, ...PERCENT },
+]
+const RAIN: readonly Setting[] = [
+  { key: 'rainStrength', id: 'param-rain-strength', label: 'Strength', min: 0.05, max: 1, ...PERCENT, hint: 'Peaks wear down a little too, so the tallest summit can end up lower than set.' },
+]
+const RAIN_MORE: readonly Setting[] = [
+  { key: 'rainUnevenness', id: 'param-rain-unevenness', label: 'Unevenness', min: 0, max: 1, ...PERCENT, step: 0.05, hint: 'Hard rock keeps some slopes smooth while others are cut deeply.' },
 ]
 const EROSION: readonly Setting[] = [
   { key: 'erosionIterations', id: 'param-erosion-iterations', label: 'Amount', min: 1, max: 40, step: 1 },
@@ -140,26 +146,43 @@ export function CoastControls({ shaping, update, action }: ShapingControlsProps)
 }
 
 export function ErosionControls({ shaping, update, action }: ShapingControlsProps) {
-  const enabled = shaping.erosionIterations > 0
+  const rockslides = shaping.erosionIterations > 0
   return (
     <SettingsGroup
       title="Erosion"
-      lead="Lets loose rock slide down steep slopes."
+      lead="Wears the mountains down with rain and sliding rock."
       action={action}
     >
       <Switch
-        label="Use erosion"
-        checked={enabled}
-        onChange={(on) => update({ erosionIterations: on ? FIRST_EROSION : 0 })}
+        label="Rain"
+        hint="Carves gullies and leaves sediment below them."
+        checked={shaping.rainEnabled}
+        onChange={(rainEnabled) => update({ rainEnabled })}
       />
-      {enabled && (
+      {shaping.rainEnabled && (
         <>
-          <Sliders settings={EROSION} shaping={shaping} update={update} />
+          <Sliders settings={RAIN} shaping={shaping} update={update} />
           <MoreSettings>
-            <Sliders settings={EROSION_MORE} shaping={shaping} update={update} />
+            <Sliders settings={RAIN_MORE} shaping={shaping} update={update} />
           </MoreSettings>
         </>
       )}
+      <Divided>
+        <Switch
+          label="Rockslides"
+          hint="Lets loose rock slide down steep slopes."
+          checked={rockslides}
+          onChange={(on) => update({ erosionIterations: on ? FIRST_EROSION : 0 })}
+        />
+        {rockslides && (
+          <>
+            <Sliders settings={EROSION} shaping={shaping} update={update} />
+            <MoreSettings>
+              <Sliders settings={EROSION_MORE} shaping={shaping} update={update} />
+            </MoreSettings>
+          </>
+        )}
+      </Divided>
     </SettingsGroup>
   )
 }

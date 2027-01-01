@@ -48,6 +48,7 @@ import type { PresetFileState } from './presetFile.ts'
 import {
   buildTerrainParams,
   DEFAULT_EXPORT_SETTINGS,
+  DEFAULT_RAIN,
   DEFAULT_RESOLUTION,
   DEFAULT_SEED_INPUT,
   DEFAULT_SHAPING,
@@ -114,7 +115,14 @@ const GROUP_KEYS: Partial<Record<SettingsGroupId, readonly (keyof ShapingParams)
     'islandFalloff',
     'islandNoiseWarp',
   ],
-  erosion: ['erosionIterations', 'erosionStrength', 'erosionTalus'],
+  erosion: [
+    'rainEnabled',
+    'rainStrength',
+    'rainUnevenness',
+    'erosionIterations',
+    'erosionStrength',
+    'erosionTalus',
+  ],
   edges: ['edgeFlatten'],
   water: ['waterEnabled', 'waterRivers', 'waterLakes', 'waterRiverWidth'],
   ski: [
@@ -143,28 +151,33 @@ const GENERATION_DEBOUNCE_MS = 120
  * Key describing the generation-relevant parameters only.
  *
  * Preview-only ski overlay toggles, manual hubs in auto mode or on neighbours, and the values of
- * ski runs and water and the terrain height in metres while those are off do not
+ * ski runs, water and rain and the terrain height in metres while those are off do not
  * change the heightmap, so they are normalized away to avoid needless worker runs.
  */
 function createGenerationKey(params: TerrainParams): string {
   const usesManualHubs =
     params.skiHubMode !== 'auto' && params.tileX === 0 && params.tileY === 0
   const water = params.waterEnabled ? {} : DEFAULT_WATER
+  const rain = params.rainEnabled ? {} : DEFAULT_RAIN
   if (!params.skiSlopesEnabled) {
     return JSON.stringify({
       ...params,
       ...water,
+      ...rain,
       ...DEFAULT_SKI,
       skiManualHubs: [],
       softenMountains: params.softenMountains,
-      // Without ski slopes, only softening and water depend on the real height.
+      // Without ski slopes, only rain, softening and water depend on the real height.
       worldHeight:
-        params.softenMountains || params.waterEnabled ? params.worldHeight : DEFAULT_WORLD_HEIGHT,
+        params.rainEnabled || params.softenMountains || params.waterEnabled
+          ? params.worldHeight
+          : DEFAULT_WORLD_HEIGHT,
     })
   }
   return JSON.stringify({
     ...params,
     ...water,
+    ...rain,
     skiShowOverlay: true,
     skiManualHubs: usesManualHubs ? params.skiManualHubs : [],
   })
@@ -176,6 +189,7 @@ function createGridParams(params: TerrainParams): TerrainParams {
     ...params,
     ...DEFAULT_SKI,
     ...DEFAULT_WATER,
+    ...DEFAULT_RAIN,
     skiManualHubs: [],
     tileX: 0,
     tileY: 0,
@@ -190,6 +204,7 @@ interface GeneratedTerrain {
   tile: TerrainTile
   worldHeight: number
   softened: boolean
+  rained: boolean
   /** Height of the flat land around the island, or null without Island Mode. */
   islandBorderHeight: number | null
   generationMs: number
@@ -262,11 +277,12 @@ export default function App() {
   const isCentre = isCentreTile(tile)
   const activeHubPlacementMode =
     isCentre && shaping.skiSlopesEnabled && shaping.skiHubMode !== 'auto' ? hubPlacementMode : null
-  // Runs, water and softening are made for one height. Other terrain can be any height,
+  // Rain, runs, water and softening are made for one height. Other terrain can be any height,
   // and is not made again when it changes.
   const resultWorldHeight =
     result === null ||
     result.softened ||
+    result.rained ||
     result.heightmap.water !== undefined ||
     result.heightmap.skiSlopes !== undefined
       ? (result?.worldHeight ?? shaping.worldHeight)
@@ -350,6 +366,7 @@ export default function App() {
             tile: { x: params.tileX ?? 0, y: params.tileY ?? 0 },
             worldHeight: params.worldHeight,
             softened: params.softenMountains,
+            rained: params.rainEnabled,
             islandBorderHeight: params.islandMode ? params.islandBorderHeight : null,
             generationMs: performance.now() - startedAt,
           })
@@ -828,7 +845,7 @@ export default function App() {
         onSelect={handleSelectGroup}
         inUse={{
           coast: shaping.islandMode,
-          erosion: shaping.erosionIterations > 0,
+          erosion: shaping.rainEnabled || shaping.erosionIterations > 0,
           water: shaping.waterEnabled,
           ski: shaping.skiSlopesEnabled,
           forest: forestSettings.enabled,
