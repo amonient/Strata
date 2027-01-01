@@ -51,8 +51,11 @@ public class StrataTreeSettings
         var warnings = new List<string>();
         foreach (var prefab in kinds.Select(kind => kind.prefab).Where(prefab => prefab != null).Distinct())
         {
-            if (prefab.GetComponentInChildren<Collider>(true) == null)
+            var colliders = prefab.GetComponentsInChildren<Collider>(true);
+            if (colliders.Length == 0)
                 warnings.Add($"{prefab.name} has no collider, so things pass through it.");
+            else if (colliders.All(collider => collider is MeshCollider))
+                warnings.Add($"{prefab.name} only has a Mesh Collider, which Unity ignores on terrain trees, so things pass through it. Use a Capsule Collider.");
             if (prefab.GetComponent<LODGroup>() != null) continue;
             warnings.Add(prefab.GetComponent<MeshRenderer>() != null
                 ? $"{prefab.name} has no LOD Group, so all of these trees face the same way."
@@ -68,7 +71,8 @@ public class StrataTreeSettings
 public class StrataTrees : MonoBehaviour
 {
     [SerializeField] StrataTreeSettings settings = new StrataTreeSettings();
-    // Kinds from the last planting, so that one taken off the list goes the next time.
+    // Kinds from the last planting, so that one taken off the list goes the next time. Only for a
+    // terrain whose data is not a file of its own; otherwise the record there counts.
     [SerializeField, HideInInspector] List<GameObject> planted = new List<GameObject>();
 
     /// Trees that one terrain may get.
@@ -102,25 +106,81 @@ public class StrataTrees : MonoBehaviour
     }
 
     /// Whether the terrain has trees that planting with these settings would replace.
-    public bool HasPlantedKinds(StrataTreeSettings next) =>
-        HasTrees(GetComponent<Terrain>().terrainData, next.kinds.Select(kind => kind.prefab).Concat(planted));
+    public bool HasPlantedKinds(StrataTreeSettings next) => FindReplaced(next).Count > 0;
 
-    /// Whether a terrain has trees made from any of the prefabs.
-    public static bool HasTrees(TerrainData terrain, IEnumerable<GameObject> prefabs)
+    /// Names of the kinds of trees that planting with these settings would replace.
+    public List<string> FindReplaced(StrataTreeSettings next) => FindReplaced(GetComponent<Terrain>().terrainData, next, planted);
+
+    /// The same for a terrain that need not be in the scene.
+    public static List<string> FindReplaced(TerrainData terrain, StrataTreeSettings next, List<GameObject> remembered = null)
     {
-        if (terrain == null) return false;
-        var wanted = new HashSet<GameObject>(prefabs.Where(prefab => prefab != null));
-        var prototypes = terrain.treePrototypes.Select(prototype => prototype.prefab != null && wanted.Contains(prototype.prefab)).ToArray();
-        return prototypes.Contains(true) && terrain.treeInstances.Any(tree => prototypes[tree.prototypeIndex]);
+        if (terrain == null) return new List<string>();
+        var prototypes = terrain.treePrototypes;
+        var ours = FindOurs(terrain, prototypes, next, remembered);
+        if (!ours.Contains(true)) return new List<string>();
+        return terrain.treeInstances.Select(tree => tree.prototypeIndex).Distinct().Where(i => ours[i])
+            .Select(i => prototypes[i].prefab != null ? prototypes[i].prefab.name : "a deleted prefab").Distinct().ToList();
     }
+
+    /// Which prototypes of a terrain are in the list, or from the last planting.
+    static bool[] FindOurs(TerrainData terrain, TreePrototype[] prototypes, StrataTreeSettings next, List<GameObject> remembered)
+    {
+        var wanted = new HashSet<GameObject>(next.kinds.Select(kind => kind.prefab).Where(prefab => prefab != null));
+        var gone = new HashSet<int>();
+#if UNITY_EDITOR
+        if (EditorUtility.IsPersistent(terrain))
+            foreach (var (place, prefab) in ReadRecord(terrain))
+                if (prefab != null) wanted.Add(prefab);
+                else gone.Add(place);
+        else
+#endif
+        if (remembered != null) wanted.UnionWith(remembered.Where(prefab => prefab != null));
+        return prototypes.Select((prototype, i) => prototype.prefab != null ? wanted.Contains(prototype.prefab) : gone.Contains(i)).ToArray();
+    }
+
+#if UNITY_EDITOR
+    // The record is a text inside the terrain's own file, so that it is always saved together with
+    // the trees, whatever becomes of the scene. One line per kind: its place among the terrain's
+    // prototypes, a space and the GUID of its prefab.
+    const string RecordName = "Trees planted by Strata";
+
+    static TextAsset FindRecord(TerrainData terrain) =>
+        AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GetAssetPath(terrain)).OfType<TextAsset>().FirstOrDefault(text => text.name == RecordName);
+
+    /// Prefabs that were deleted are null.
+    static IEnumerable<(int place, GameObject prefab)> ReadRecord(TerrainData terrain)
+    {
+        var record = FindRecord(terrain);
+        if (record == null) yield break;
+        foreach (string line in record.text.Split('\n'))
+        {
+            var parts = line.Split(' ');
+            if (parts.Length == 2 && int.TryParse(parts[0], out int place))
+                yield return (place, AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(parts[1])));
+        }
+    }
+
+    static void WriteRecord(TerrainData terrain, int first, List<GameObject> prefabs)
+    {
+        var old = FindRecord(terrain);
+        if (old != null) DestroyImmediate(old, true);
+        if (prefabs.Count == 0) return;
+        var lines = prefabs.Select((prefab, i) => $"{first + i} {AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(prefab))}");
+        AssetDatabase.AddObjectToAsset(new TextAsset(string.Join("\n", lines)) { name = RecordName, hideFlags = HideFlags.HideInHierarchy }, terrain);
+    }
+#endif
 
     string FindProblem()
     {
+        if (Application.isPlaying) return "Leave Play mode first.";
         string problem = settings.FindProblem();
         if (problem != null) return problem;
         if (GetComponent<Terrain>().terrainData == null) return $"{name} has no terrain data.";
         if (!GetComponent<SkiRunGizmos>().HasData)
-            return $"{name} has no data file. In Ski Run Gizmos, choose the .json file that Strata saved with the terrain.";
+            return $"{name} has no data file that can be read. In Ski Run Gizmos, choose the .json file that Strata saved with the terrain.";
+        float width = GetComponent<Terrain>().terrainData.size.x, wanted = GetComponent<SkiRunGizmos>().TerrainWidth;
+        if (Mathf.Abs(width - wanted) > 0.01f)
+            return $"{name} is {width:0.##} m wide, but its data file is for a terrain of {wanted:0.##} m. Set the terrain's size to the one that Strata shows.";
         return FindTooMany(name, Estimate());
     }
 
@@ -152,16 +212,14 @@ public class StrataTrees : MonoBehaviour
 
         // The same prefab may be in the list twice.
         var prefabs = next.kinds.Select(kind => kind.prefab).Distinct().ToList();
-        var replaced = new HashSet<GameObject>(prefabs.Concat(planted.Where(prefab => prefab != null)));
-        bool IsOurs(TreePrototype prototype) => prototype.prefab != null && replaced.Contains(prototype.prefab);
-
         // Other kinds keep their trees, and kinds that are planted again keep their settings.
         var before = terrain.treePrototypes;
+        var ours = FindOurs(terrain, before, next, planted);
         var prototypes = new List<TreePrototype>();
         var places = new int[before.Length];
         for (int i = 0; i < before.Length; i++)
         {
-            places[i] = IsOurs(before[i]) ? -1 : prototypes.Count;
+            places[i] = ours[i] ? -1 : prototypes.Count;
             if (places[i] >= 0) prototypes.Add(before[i]);
         }
         int first = prototypes.Count;
@@ -188,6 +246,7 @@ public class StrataTrees : MonoBehaviour
         terrain.SetTreeInstances(trees.ToArray(), true);
         planted = prefabs;
 #if UNITY_EDITOR
+        if (EditorUtility.IsPersistent(terrain)) WriteRecord(terrain, first, count > 0 ? prefabs : new List<GameObject>());
         EditorUtility.SetDirty(terrain);
         EditorUtility.SetDirty(this);
 #endif
@@ -273,7 +332,8 @@ public class StrataTrees : MonoBehaviour
     public static string Count(int number) => number.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
 
 #if UNITY_EDITOR
-    public const string ReplaceQuestion = "This replaces all trees of these kinds on the terrain, also those placed by hand, and cannot be undone.";
+    public static string AskToReplace(IEnumerable<string> kinds) =>
+        $"Trees of these kinds are removed first, also those placed by hand: {string.Join(", ", kinds)}. This cannot be undone.";
 
     /// Fields and warnings, also for the import window.
     public static void DrawSettings(SerializedProperty property, StrataTreeSettings current)
@@ -306,9 +366,15 @@ public class StrataTrees : MonoBehaviour
             DrawSettings(serializedObject.FindProperty(nameof(settings)), trees.settings);
             serializedObject.ApplyModifiedProperties();
             EditorGUILayout.LabelField($"About {Count(trees.Estimate())} trees");
-            if (GUILayout.Button("Plant trees") &&
-                (!trees.HasPlantedKinds(trees.settings) || EditorUtility.DisplayDialog("Plant trees", ReplaceQuestion, "Replace trees", "Cancel")))
-                messageType = trees.Plant(out message) ? MessageType.Info : MessageType.Error;
+            if (GUILayout.Button("Plant trees"))
+            {
+                trees.GetComponent<SkiRunGizmos>().ReadAgain();
+                message = trees.FindProblem();
+                messageType = MessageType.Error;
+                var replaced = message == null ? trees.FindReplaced(trees.settings) : new List<string>();
+                if (message == null && (replaced.Count == 0 || EditorUtility.DisplayDialog("Plant trees", AskToReplace(replaced), "Replace trees", "Cancel")))
+                    messageType = trees.Plant(out message) ? MessageType.Info : MessageType.Error;
+            }
             if (!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message, messageType);
         }
     }

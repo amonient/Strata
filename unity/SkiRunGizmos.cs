@@ -66,8 +66,8 @@ public class SkiRunGizmos : MonoBehaviour
     {
         if (skiData == null) return false;
         if (loaded == skiData && data != null) return true;
-        var parsed = JsonUtility.FromJson<SkiData>(skiData.text);
-        if (parsed == null || parsed.format != "strata-ski-data" || parsed.version != 1)
+        var parsed = Parse(skiData.text);
+        if (parsed == null)
         {
             Debug.LogError($"{skiData.name} is not a version 1 Strata ski data file.", this);
             skiData = null;
@@ -84,6 +84,15 @@ public class SkiRunGizmos : MonoBehaviour
         riverBounds = waterCells == null ? null : Array.ConvertAll(data.water.rivers, FindBounds);
         ClearWaterShapes();
         return true;
+    }
+
+    /// Null if it is not a version 1 file.
+    static SkiData Parse(string json)
+    {
+        SkiData file = null;
+        try { file = JsonUtility.FromJson<SkiData>(json); }
+        catch (ArgumentException) { } // not JSON
+        return file != null && file.format == "strata-ski-data" && file.version == 1 ? file : null;
     }
 
     static int[] UnpackWater(Water water)
@@ -133,16 +142,17 @@ public class SkiRunGizmos : MonoBehaviour
     /// Whether a file that can be read is chosen.
     public bool HasData => Load();
 
+    /// Width of the terrain in metres that the file belongs to, or 0 without a file.
+    public float TerrainWidth => Load() ? data.terrain.width : 0;
+
     /// Look at the file again the next time, as a new version of it does not look different.
     public void ReadAgain() => loaded = null;
 
     /// Square metres of forest in the text of a data file, or -1 if it cannot be read.
     public static float FindForestArea(string json)
     {
-        SkiData file = null;
-        try { file = JsonUtility.FromJson<SkiData>(json); }
-        catch (ArgumentException) { }
-        if (file == null || file.format != "strata-ski-data" || file.version != 1) return -1;
+        var file = Parse(json);
+        if (file == null) return -1;
         if (file.forest == null || file.forest.runs == null) return 0;
         long cells = 0;
         for (int i = 1; i < file.forest.runs.Length; i += 2) cells += file.forest.runs[i];

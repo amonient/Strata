@@ -164,8 +164,13 @@ public class StrataImporter : EditorWindow
         if (list == null) return;
         string folder = Path.GetDirectoryName(lists[chosen]);
         var terrains = FindInScene(folder, list);
+        message = terrains.Count == 0 ? "Import the terrains first."
+            : FindTreeProblem(folder, list.terrains.Where(listed => terrains.ContainsKey(listed.raw)).ToArray(), trees);
+        messageType = MessageType.Error;
+        if (message != null) return;
         var questions = new List<string>();
-        if (terrains.Values.Any(Loses)) questions.Add(ReplaceQuestion);
+        var replaced = terrains.Values.SelectMany(terrain => FindReplaced(terrain, terrain.terrainData)).Distinct().ToArray();
+        if (replaced.Length > 0) questions.Add(StrataTrees.AskToReplace(replaced));
         var size = new Vector3(list.mapSize, list.worldHeight, list.mapSize);
         if (terrains.Any(pair => GroundDiffers($"{folder}/{pair.Key}", pair.Value.terrainData, list.resolution, size)))
             questions.Add("The ground of some terrains is not the same as in the saved files. If you saved them again in Strata, import them first.");
@@ -175,12 +180,11 @@ public class StrataImporter : EditorWindow
         GUIUtility.ExitGUI();
     }
 
-    const string ReplaceQuestion = "This replaces all trees of these kinds on these terrains, also those placed by hand, in every scene that uses them. It cannot be undone.";
-
-    bool Loses(Terrain terrain)
+    /// Names of the kinds of trees that planting would replace. The terrain may not be in the scene.
+    List<string> FindReplaced(Terrain terrain, TerrainData data)
     {
-        var component = terrain.GetComponent<StrataTrees>();
-        return component != null ? component.HasPlantedKinds(trees) : StrataTrees.HasTrees(terrain.terrainData, trees.kinds.Select(kind => kind.prefab));
+        var component = terrain == null ? null : terrain.GetComponent<StrataTrees>();
+        return component != null ? component.FindReplaced(trees) : StrataTrees.FindReplaced(data, trees);
     }
 
     /// Whether the ground is not that of a .raw file, from some of its rows.
@@ -189,7 +193,7 @@ public class StrataImporter : EditorWindow
         if (data.heightmapResolution != resolution || data.size != size) return true;
         var file = new FileInfo(rawPath);
         if (!file.Exists || file.Length != 2L * resolution * resolution) return true;
-        const int rows = 17;
+        int rows = Mathf.Min(resolution, 513); // at most 32 m apart, less than the width of a run
         var bytes = new byte[2 * resolution];
         using (var stream = file.OpenRead())
             for (int i = 0; i < rows; i++)
@@ -211,6 +215,10 @@ public class StrataImporter : EditorWindow
         if (list == null) return;
         bool replaceTextures = true;
         string folder = Path.GetDirectoryName(lists[chosen]);
+        bool plants = plantOnImport && trees.kinds.Count > 0;
+        message = plants ? FindTreeProblem(folder, list.terrains, trees) : null;
+        messageType = MessageType.Error;
+        if (message != null) return;
         var updated = list.terrains.Where(listed => HasData(folder, listed)).ToArray();
         if (updated.Length > 0)
         {
@@ -225,13 +233,15 @@ public class StrataImporter : EditorWindow
             }
             else if (!EditorUtility.DisplayDialog("Import terrains", question, "Import", "Cancel")) return;
         }
-        bool plants = plantOnImport && trees.kinds.Count > 0;
         if (plants)
         {
             var inScene = FindInScene(folder, list);
-            bool loses = updated.Any(listed => inScene.TryGetValue(listed.raw, out var terrain) ? Loses(terrain)
-                : StrataTrees.HasTrees(AssetDatabase.LoadAssetAtPath<TerrainData>(AssetPath(folder.Replace('\\', '/'), listed)), trees.kinds.Select(kind => kind.prefab)));
-            if (loses && !EditorUtility.DisplayDialog("Plant trees", ReplaceQuestion, "Replace trees", "Cancel")) return;
+            var replaced = updated.SelectMany(listed =>
+            {
+                inScene.TryGetValue(listed.raw, out var terrain);
+                return FindReplaced(terrain, AssetDatabase.LoadAssetAtPath<TerrainData>(AssetPath(folder.Replace('\\', '/'), listed)));
+            }).Distinct().ToArray();
+            if (replaced.Length > 0 && !EditorUtility.DisplayDialog("Plant trees", StrataTrees.AskToReplace(replaced), "Replace trees", "Cancel")) return;
         }
         bool done = Import(lists[chosen], layers, replaceTextures, plants ? trees : null, out message);
         messageType = done ? MessageType.Info : MessageType.Error;

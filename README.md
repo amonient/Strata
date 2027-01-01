@@ -154,19 +154,19 @@ The Inspector can hide the runs, the forests, or just the forest fill or outline
 
 [`unity/StrataTrees.cs`](unity/StrataTrees.cs) fills the forest areas with your own tree prefabs, as Unity terrain trees.
 
-1. Copy `StrataTrees.cs` and `SkiRunGizmos.cs` into your project's `Assets` folder.
+1. Copy `StrataTrees.cs` and `SkiRunGizmos.cs` into your project's `Assets` folder, replacing older versions.
 2. Set up **Ski Run Gizmos** on the terrain as described above, with a file that was saved while **Forest** was on.
 3. Add **Strata Trees** to the terrain. Put your trees in **Prefabs**, and set **How Common** for each, the spacing and the sizes.
 4. Press **Plant trees**.
 
 What a prefab needs:
 
-- **A collider**, such as a Capsule Collider, if the trees should be solid. It grows and shrinks with the tree.
+- **A collider**, such as a Capsule Collider, if the trees should be solid. It grows and shrinks with the tree. Unity ignores Mesh Colliders on terrain trees.
 - **An LOD Group** on its top object, if the trees should be turned at random. Without one they all face the same way, and a prefab whose mesh is not on the top object does not show at all.
 
 Good to know:
 
-- Planting again replaces all trees of the kinds in the list, and those from the last planting, also ones you placed by hand. It asks first and cannot be undone. Other kinds of trees stay.
+- Planting again replaces all trees of the kinds in the list, and those from the last planting, also ones you placed by hand. It asks first, naming the kinds, and cannot be undone. Other kinds of trees stay.
 - The same terrain and settings always give the same trees. Other prefabs take the same places.
 - Trees follow the forest areas and the ground from when they were planted. Plant again after you change either.
 - Many trees take longer to draw. On a 16 km terrain the default spacing can give 2 million, so choose a larger **Spacing** if the game gets slow.

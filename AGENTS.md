@@ -333,7 +333,7 @@ Surfaces say what the ground is made of, for Unity's terrain textures. The UI ca
   - Terrains for a set are made with `keep: false`, because their buffers move to the files worker. The remembered terrain of `heightmapWorkerClient.ts` must never be transferred.
 - **Trees in Unity (`unity/StrataTrees.cs`):** plants Unity terrain trees in the forest areas that `SkiRunGizmos` reads. `StrataImporter` gives all terrains of a set the same settings. Keep its class and field names, because scenes refer to them.
   - Trees stand on one endless grid of squares, 0.9 spacings wide, that counts from the terrain's position in its parent. Each square has one place from an integer hash. Of two places closer than half the spacing, the lower rank is left out. That choice never looks at forests or terrain edges, so neighbours agree. Changing the grid, `Hash` or what its numbers are for moves every tree in the user's projects.
-  - The list of prefabs decides only which kind stands at a place. Kinds that are neither in the list nor in `planted` are never touched.
+  - The list of prefabs decides only which kind stands at a place. Which kinds Strata planted is recorded as a text inside the terrain's own asset, so that it is saved together with the trees and not with the scene. Kinds that are neither in the list nor in the record are never touched.
   - Nothing changes before every check has passed. At most `MostTrees` on one terrain, which allows the default spacing on any map.
   - `StrataImporter` saves each terrain's data before it makes the next one. Otherwise Unity can read a terrain that was deleted and made again back from its still empty file.
   - Test Unity scripts in a new, temporary project, never in one of the user's.
