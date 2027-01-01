@@ -43,21 +43,20 @@ A **Trees** section in the import window, and the same settings on a new compone
 2. Trees are scattered unevenly, never in visible rows. No two are closer than half the spacing, also across the edge of two neighbouring terrains. *(builder's call)*
 3. Changing the kinds or how common they are does not move any tree.
 4. Planting again replaces the kinds that Strata plants or planted there before. Other kinds stay. Hand-placed trees of the same kinds are replaced too, so the window asks first whenever a terrain has any trees of those kinds. It cannot be undone.
-5. A terrain without forest areas gets no trees, and loses those that Strata planted earlier. The result message names it.
-6. If something is missing (no prefab, no forest data), it says so and changes nothing. Cancelling leaves every terrain either finished or untouched.
+5. A terrain whose saved data has no forest areas gets no trees, and loses those that Strata planted earlier. The result message names it.
+6. If something is missing (no prefab, or a single terrain without its data file), it says so and changes nothing. Cancelling leaves every terrain either finished or untouched.
 7. With planting off, an import leaves all trees as they are, as now.
 
 ## Solid trees
 
-Colliders come from the prefab: Unity uses a Capsule Collider on it, with **Enable Tree Colliders** on the terrain's collider, which is on by default. The window warns about prefabs without one, but still plants them. It never changes the user's prefabs.
+Colliders come from the prefab, with **Enable Tree Colliders** on the terrain's collider, which is on by default. The window warns about prefabs without one, but still plants them. It never changes the user's prefabs.
 
-## To find out first, in Unity
+## Found out in Unity 6000.5, Built-in render pipeline
 
-Unity's manual does not settle these, so they are tested before the rest is built:
-
-- Which prefabs turn and change size. Trees are turned at random where Unity allows it; the README says what a prefab needs.
-- Whether colliders follow a tree's size. If they do not, the README says so.
-- How long planting and saving 100,000 trees takes, and whether a 16 km terrain with about 1.6 million is practical. If not, the window gives a clear limit.
+- Trees turn only if the prefab has an **LOD Group**. Without one they all face the same way.
+- Without an LOD Group, a prefab whose mesh is on a child object does not show at all. The window warns about both.
+- Colliders follow a tree's size and stop a moving ball in Play mode. Capsule and box colliders work, also on child objects.
+- 100,000 trees take less than a second to plant and save. 1.6 million take 58 MB and drew in 31 ms a frame with a very simple tree, against 4 ms without trees. So 16 km terrains are practical; the limit is 2 million trees on one terrain *(builder's call)*, and above it the window asks for a larger spacing.
 
 ## Checks
 
