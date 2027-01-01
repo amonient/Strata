@@ -1,4 +1,5 @@
 import type { TerrainParams, TerrainTile } from '../types/terrain.ts'
+import { windowWithRain } from './rain.ts'
 import type { TerrainField } from './terrainField.ts'
 import { isCentreTile } from './tiles.ts'
 
@@ -20,6 +21,12 @@ export interface SampleWindow {
 export interface SampledArea {
   area: SampleWindow
   bands: Float32Array[]
+}
+
+/** Raw heights that become 0 and 1. */
+export interface HeightRange {
+  lowest: number
+  highest: number
 }
 
 /** Ground beyond a tile that softening takes into account, in metres. */
@@ -62,7 +69,7 @@ export function marginOfNeighbour(params: TerrainParams, mapSize: number): numbe
   return Math.ceil(wanted / MARGIN_STEP) * MARGIN_STEP
 }
 
-/** Everything `generateTerrain` samples for the neighbour `tile`, margin included. */
+/** The ground that finishing the neighbour `tile` starts from, margin included. */
 export function windowOfNeighbour(
   params: TerrainParams,
   tile: TerrainTile,
@@ -86,9 +93,38 @@ export function listSampleAreas(
 ): SampleWindow[] {
   const tile: TerrainTile = { x: params.tileX ?? 0, y: params.tileY ?? 0 }
   const centre = windowOfTile({ x: 0, y: 0 }, params.resolution)
+  const around = (area: SampleWindow) => (params.rainEnabled ? windowWithRain(area) : area)
+  if (isCentreTile(tile)) return [around(centre)]
+  const own = around(windowOfNeighbour(params, tile, mapSize))
+  if (hasCentre) return [own]
+  // Without shared edges only the centre's range matters, which rain does not change.
+  return [needsSharedEdges(params) ? around(centre) : centre, own]
+}
+
+/** The areas that `generateTerrain` lets rain fall on. */
+export function listRainedAreas(
+  params: TerrainParams,
+  mapSize: number,
+  hasCentre: boolean,
+): SampleWindow[] {
+  if (!params.rainEnabled) return []
+  const tile: TerrainTile = { x: params.tileX ?? 0, y: params.tileY ?? 0 }
+  const centre = windowOfTile({ x: 0, y: 0 }, params.resolution)
   if (isCentreTile(tile)) return [centre]
   const own = windowOfNeighbour(params, tile, mapSize)
-  return hasCentre ? [own] : [centre, own]
+  return hasCentre || !needsSharedEdges(params) ? [own] : [centre, own]
+}
+
+/** The lowest and highest of some heights. */
+export function measureRange(data: Float32Array): HeightRange {
+  let lowest = Infinity
+  let highest = -Infinity
+  for (let i = 0; i < data.length; i++) {
+    const height = data[i]
+    if (height < lowest) lowest = height
+    if (height > highest) highest = height
+  }
+  return { lowest, highest }
 }
 
 /**

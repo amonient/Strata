@@ -369,6 +369,15 @@ export interface TerrainParams {
   /** Factor on the width of every river, in [0.5, 2.5]. Default `1`. */
   waterRiverWidth: number
 
+  /** Let rain wear gullies into the slopes and leave sediment below. Default `false`. */
+  rainEnabled: boolean
+
+  /** How much rain falls and how deep it cuts, in [0.05, 1]. Default `0.25`. */
+  rainStrength: number
+
+  /** How much softer some rock is than other, in [0, 1]. `0` wears all slopes alike. Default `0.9`. */
+  rainUnevenness: number
+
   /** Enable the optional ski-slope generator. Default `false`. */
   skiSlopesEnabled: boolean
 

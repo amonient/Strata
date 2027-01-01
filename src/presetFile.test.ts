@@ -40,6 +40,9 @@ function sampleState(): PresetFileState {
       waterRivers: 0.8,
       waterLakes: 0.15,
       waterRiverWidth: 1.75,
+      rainEnabled: true,
+      rainStrength: 0.4,
+      rainUnevenness: 0.35,
       terraceEnabled: true,
       erosionIterations: 12,
       skiSlopesEnabled: true,
@@ -290,7 +293,7 @@ describe('preset file parsing and validation', () => {
     const document = createPresetDocument(sampleState())
     const old: Record<string, unknown> = { ...document.shaping }
     const newer = ['lowestSummit', 'skiSteepStep', 'skiNarrowRuns', 'softenMountains']
-    for (const key of [...newer, 'waterEnabled', 'waterRivers', 'waterLakes', 'waterRiverWidth']) {
+    for (const key of [...newer, 'waterEnabled', 'waterRivers', 'waterLakes', 'waterRiverWidth', 'rainEnabled', 'rainStrength', 'rainUnevenness']) {
       delete old[key]
     }
     const { state, issues } = parsePresetJson(JSON.stringify({ ...document, shaping: old }))
@@ -301,6 +304,9 @@ describe('preset file parsing and validation', () => {
     assert.equal(state.shaping.softenMountains, false)
     assert.equal(state.shaping.waterEnabled, false)
     assert.equal(state.shaping.waterRivers, 0.5)
+    assert.equal(state.shaping.rainEnabled, false)
+    assert.equal(state.shaping.rainStrength, 0.25)
+    assert.equal(state.shaping.rainUnevenness, 0.9)
   })
 
   it('takes the default 3D detail where it is missing, and reports a wrong one', () => {
@@ -323,6 +329,19 @@ describe('preset file parsing and validation', () => {
     ])
     assert.equal(state.shaping.waterEnabled, false)
     assert.equal(state.shaping.waterRivers, 0.8)
+  })
+
+  it('replaces invalid rain settings and reports them', () => {
+    const document = createPresetDocument(sampleState())
+    const shaping = { ...document.shaping, rainEnabled: 'yes', rainStrength: 3, rainUnevenness: 'x' }
+    const { state, issues } = parsePresetJson(JSON.stringify({ ...document, shaping }))
+    assert.deepEqual(issues, [
+      'shaping.rainEnabled',
+      'shaping.rainStrength',
+      'shaping.rainUnevenness',
+    ])
+    assert.equal(state.shaping.rainEnabled, false)
+    assert.equal(state.shaping.rainStrength, 0.25)
   })
 
   it('falls back cleanly for unsupported resolutions, wrong types, and missing groups', () => {
@@ -553,6 +572,9 @@ describe('preset file parsing and validation', () => {
       erosionTalus: 0.02,
       erosionStrength: 1,
       edgeFlatten: 1,
+      rainEnabled: true,
+      rainStrength: 1,
+      rainUnevenness: 1,
       skiSlopesEnabled: true,
       skiHubMode: 'auto',
       skiEasyRuns: 0,
@@ -581,6 +603,8 @@ describe('preset file parsing and validation', () => {
       ...low.shaping,
       worldHeight: 10,
       mountainSize: 1000,
+      rainStrength: 0.05,
+      rainUnevenness: 0,
       skiSlopesEnabled: true,
       skiHubMode: 'manual',
       skiEasyRuns: 1,

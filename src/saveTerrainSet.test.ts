@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
 import { generateHeightmap } from './engine/generateHeightmap.ts'
 import { DEFAULT_SURFACES } from './engine/surfaces.ts'
@@ -157,6 +158,17 @@ describe('saving a set of terrains', () => {
     })
     assert.equal(settingsKey(state), settingsKey(other))
     assert.notEqual(settingsKey(state), settingsKey(makeState({ seedInput: '99' })))
+  })
+
+  it('keeps the key of sets saved before there was rain', () => {
+    const state = createDefaultPresetFileState()
+    const withRain = (patch: Partial<typeof state.shaping>) =>
+      settingsKey({ ...state, shaping: { ...state.shaping, ...patch } })
+    const hash = createHash('sha256').update(settingsKey(state)).digest('hex')
+    assert.equal(hash, '1df00d560765d1f2ccfd2a508f61ed7735e72fdd667d92c0ce48600fe84ac04e')
+    assert.equal(withRain({ rainStrength: 0.5, rainUnevenness: 0 }), settingsKey(state))
+    assert.notEqual(withRain({ rainEnabled: true }), settingsKey(state))
+    assert.notEqual(withRain({ rainEnabled: true, rainStrength: 0.5 }), withRain({ rainEnabled: true }))
   })
 
   it('leaves no list when a new set stops early', async () => {

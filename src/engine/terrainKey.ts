@@ -7,9 +7,13 @@ import type { TerrainParams } from '../types/terrain.ts'
  */
 export function terrainKey(params: TerrainParams): string {
   const { worldHeight, byteOrder: _byteOrder, flipY: _flipY, ...rest } = params
-  const relevant = Object.entries(rest).filter(([name]) => !name.startsWith('ski'))
-  // Without ski runs, only softening and water depend on the real height.
-  if (params.softenMountains || params.waterEnabled) relevant.push(['worldHeight', worldHeight])
+  const relevant = Object.entries(rest).filter(
+    ([name]) => !name.startsWith('ski') && (params.rainEnabled || !name.startsWith('rain')),
+  )
+  // Without ski runs, only rain, softening and water depend on the real height.
+  if (params.rainEnabled || params.softenMountains || params.waterEnabled) {
+    relevant.push(['worldHeight', worldHeight])
+  }
   return JSON.stringify(Object.fromEntries(relevant))
 }
 

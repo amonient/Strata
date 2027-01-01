@@ -209,7 +209,7 @@ describe('reusing the terrain when only ski settings change', () => {
   it('starts over for anything that shapes the ground', () => {
     const key = terrainKey(resort())
     const { skiSlopesEnabled: _, ...others } = resort()
-    const harmless = new Set(['worldHeight', 'byteOrder', 'flipY'])
+    const harmless = new Set(['worldHeight', 'byteOrder', 'flipY', 'rainStrength', 'rainUnevenness'])
     for (const [name, value] of Object.entries(others)) {
       if (name.startsWith('ski')) continue
       const other = typeof value === 'number' ? value + 1 : typeof value === 'boolean' ? !value : 'x'
@@ -220,6 +220,10 @@ describe('reusing the terrain when only ski settings change', () => {
     assert.notEqual(terrainKey({ ...soft, worldHeight: 2000 }), terrainKey(soft))
     const wet = resort({ waterEnabled: true })
     assert.notEqual(terrainKey({ ...wet, worldHeight: 2000 }), terrainKey(wet))
+    const rainy = resort({ rainEnabled: true })
+    for (const other of [{ worldHeight: 2000 }, { rainStrength: 0.5 }, { rainUnevenness: 0 }]) {
+      assert.notEqual(terrainKey({ ...rainy, ...other }), terrainKey(rainy))
+    }
   })
 
   it('knows the centre again from any neighbour', () => {

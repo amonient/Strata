@@ -67,7 +67,9 @@ export function settingsKey({
   forest,
   textures,
 }: PresetFileState): string {
-  const { skiShowOverlay: _skiShowOverlay, ...terrain } = shaping
+  const { skiShowOverlay: _skiShowOverlay, rainEnabled, rainStrength, rainUnevenness, ...dry } = shaping
+  // Left out while there is none, so that sets from before there was rain still fit.
+  const terrain = rainEnabled ? { ...dry, rainEnabled, rainStrength, rainUnevenness } : dry
   return stableJson({ resolution, seed: parseSeedInput(seedInput), shaping: terrain, forest, textures })
 }
 

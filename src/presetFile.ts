@@ -10,6 +10,7 @@ import type { ForestSettings } from './engine/forests.ts'
 import { MAX_TOTAL_RUNS, SKI_RANGES } from './engine/skiRules.ts'
 import { DEFAULT_SURFACES, SURFACE_RANGES } from './engine/surfaces.ts'
 import type { SurfaceSettings } from './engine/surfaces.ts'
+import { RAIN_RANGES } from './engine/rain.ts'
 import { WATER_RANGES } from './engine/water.ts'
 import { CENTRE_TILE, isTileIndex } from './engine/tiles.ts'
 import { MAX_WORLD_HEIGHT, MIN_WORLD_HEIGHT } from './engine/worldScale.ts'
@@ -244,6 +245,26 @@ function readSkiSwitches(raw: JsonRecord, defaults: ShapingParams, issues: strin
       ? defaults[key]
       : readBoolean(raw, key, defaults[key], `shaping.${key}`, issues)
   return { skiNarrowRuns: read('skiNarrowRuns'), softenMountains: read('softenMountains') }
+}
+
+type RainSettings = Pick<ShapingParams, 'rainEnabled' | keyof typeof RAIN_RANGES>
+
+/** Files from before there was rain mean none, without a warning. */
+function readRain(raw: JsonRecord, defaults: ShapingParams, issues: string[]): RainSettings {
+  const read = (key: keyof typeof RAIN_RANGES) => {
+    const [min, max] = RAIN_RANGES[key]
+    return raw[key] === undefined
+      ? defaults[key]
+      : readNumber(raw, key, defaults[key], min, max, `shaping.${key}`, issues)
+  }
+  return {
+    rainEnabled:
+      raw.rainEnabled === undefined
+        ? defaults.rainEnabled
+        : readBoolean(raw, 'rainEnabled', defaults.rainEnabled, 'shaping.rainEnabled', issues),
+    rainStrength: read('rainStrength'),
+    rainUnevenness: read('rainUnevenness'),
+  }
 }
 
 type WaterSettings = Pick<ShapingParams, 'waterEnabled' | keyof typeof WATER_RANGES>
@@ -643,6 +664,7 @@ function parseShaping(raw: unknown, issues: string[]): ShapingParams {
       'shaping.edgeFlatten',
       issues,
     ),
+    ...readRain(raw, defaults, issues),
     ...readWater(raw, defaults, issues),
     skiSlopesEnabled: readBoolean(
       raw,

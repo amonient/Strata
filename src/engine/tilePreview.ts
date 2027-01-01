@@ -12,13 +12,14 @@ export const PREVIEW_GRID_SAMPLES = (PREVIEW_TILE_SAMPLES - 1) * TILES_PER_SIDE 
 
 /**
  * A small heightmap of the whole grid of neighbours, north at the top. It leaves
- * out erosion, softening, water and ski runs, which need the full resolution.
+ * out rain, erosion, softening, water and ski runs, which need the full resolution.
  */
 export function generateGridPreview(params: TerrainParams): Heightmap {
   const mapSize = getMapSizeMeters(params.resolution)
   const small: TerrainParams = {
     ...params,
     resolution: PREVIEW_TILE_SAMPLES,
+    rainEnabled: false,
     erosionIterations: 0,
     softenMountains: false,
     waterEnabled: false,
@@ -42,11 +43,17 @@ export function generateGridPreview(params: TerrainParams): Heightmap {
   return { data, width: PREVIEW_GRID_SAMPLES, height: PREVIEW_GRID_SAMPLES }
 }
 
-/** A small heightmap of one terrain at its real map size, without ski runs. */
+/** A small heightmap of one terrain at its real map size, without rain, water and ski runs. */
 export function generateThumbnail(params: TerrainParams): Heightmap {
   const mapSize = getMapSizeMeters(params.resolution)
   return generateTerrain(
-    { ...params, resolution: THUMBNAIL_SAMPLES, waterEnabled: false, skiSlopesEnabled: false },
+    {
+      ...params,
+      resolution: THUMBNAIL_SAMPLES,
+      rainEnabled: false,
+      waterEnabled: false,
+      skiSlopesEnabled: false,
+    },
     { mapSize },
   ).heightmap
 }

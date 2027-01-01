@@ -46,6 +46,9 @@ const baseParams: TerrainParams = {
   waterRivers: 0.5,
   waterLakes: 0.5,
   waterRiverWidth: 1,
+  rainEnabled: false,
+  rainStrength: 0.25,
+  rainUnevenness: 0.9,
   skiSlopesEnabled: false,
   skiHubMode: 'hybrid',
   skiEasyRuns: 3,
@@ -864,6 +867,9 @@ describe('generateHeightmap', () => {
     assert.throws(() => generateHeightmap(params({ cliffSteepness: -0.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ cliffSteepness: 1.1 })), RangeError)
     assert.throws(() => generateHeightmap(params({ erosionIterations: -1 })), RangeError)
+    for (const edit of [{ rainStrength: 0 }, { rainStrength: 1.1 }, { rainUnevenness: -0.1 }, { rainEnabled: 1 }]) {
+      assert.throws(() => generateHeightmap(params(edit as Partial<TerrainParams>)), RangeError)
+    }
     assert.throws(() => generateHeightmap(params({ erosionIterations: 41 })), RangeError)
     assert.throws(() => generateHeightmap(params({ erosionIterations: 1.5 })), RangeError)
     assert.throws(() => generateHeightmap(params({ erosionTalus: 0.0004 })), RangeError)

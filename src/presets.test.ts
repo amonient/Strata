@@ -67,6 +67,7 @@ describe('terrain presets and parameter building', () => {
     assert.equal(DEFAULT_EDGE.edgeFlatten, 0)
     for (const preset of TERRAIN_PRESETS) {
       assert.equal(preset.shaping.edgeFlatten, 0)
+      assert.equal(preset.shaping.rainEnabled, false)
     }
 
     // Ski slopes are off by default. Every starter preset has the default ski
@@ -86,6 +87,9 @@ describe('terrain presets and parameter building', () => {
     )
 
     const skiEdits: Partial<ShapingParams>[] = [
+      { rainEnabled: true },
+      { rainStrength: 0.5 },
+      { rainUnevenness: 0 },
       { skiSlopesEnabled: true },
       { skiHubMode: 'auto' },
       { skiHubMode: 'manual' },

@@ -41,6 +41,9 @@ export interface ShapingParams {
   erosionIterations: number
   erosionTalus: number
   erosionStrength: number
+  rainEnabled: boolean
+  rainStrength: number
+  rainUnevenness: number
   edgeFlatten: number
   waterEnabled: boolean
   waterRivers: number
@@ -119,6 +122,15 @@ export const DEFAULT_EROSION: Readonly<
 /** Default edge/seam flattening; 0 leaves the outer border untouched. */
 export const DEFAULT_EDGE: Readonly<Pick<ShapingParams, 'edgeFlatten'>> = {
   edgeFlatten: 0,
+}
+
+/** Default rain; every starter preset starts without any. */
+export const DEFAULT_RAIN: Readonly<
+  Pick<ShapingParams, 'rainEnabled' | 'rainStrength' | 'rainUnevenness'>
+> = {
+  rainEnabled: false,
+  rainStrength: 0.25,
+  rainUnevenness: 0.9,
 }
 
 /** Default water; every starter preset starts without any. */
@@ -202,6 +214,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_FRACTURE,
       ...DEFAULT_EROSION,
       ...DEFAULT_EDGE,
+      ...DEFAULT_RAIN,
       ...DEFAULT_WATER,
       ...DEFAULT_SKI,
       skiManualHubs: [],
@@ -229,6 +242,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_FRACTURE,
       ...DEFAULT_EROSION,
       ...DEFAULT_EDGE,
+      ...DEFAULT_RAIN,
       ...DEFAULT_WATER,
       ...DEFAULT_SKI,
       skiManualHubs: [],
@@ -256,6 +270,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_FRACTURE,
       ...DEFAULT_EROSION,
       ...DEFAULT_EDGE,
+      ...DEFAULT_RAIN,
       ...DEFAULT_WATER,
       ...DEFAULT_SKI,
       skiManualHubs: [],
@@ -283,6 +298,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_FRACTURE,
       ...DEFAULT_EROSION,
       ...DEFAULT_EDGE,
+      ...DEFAULT_RAIN,
       ...DEFAULT_WATER,
       ...DEFAULT_SKI,
       skiManualHubs: [],
@@ -315,6 +331,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_FRACTURE,
       ...DEFAULT_EROSION,
       ...DEFAULT_EDGE,
+      ...DEFAULT_RAIN,
       ...DEFAULT_WATER,
       ...DEFAULT_SKI,
       skiManualHubs: [],
@@ -354,6 +371,7 @@ export const TERRAIN_PRESETS: readonly TerrainPreset[] = [
       ...DEFAULT_FRACTURE,
       ...DEFAULT_EROSION,
       ...DEFAULT_EDGE,
+      ...DEFAULT_RAIN,
       ...DEFAULT_WATER,
       ...DEFAULT_SKI,
       skiSlopesEnabled: true,
@@ -444,6 +462,9 @@ export function buildTerrainParams(
     coastJaggedness: shaping.coastJaggedness,
     coastalShelfWidth: shaping.coastalShelfWidth,
     edgeFlatten: shaping.edgeFlatten,
+    rainEnabled: shaping.rainEnabled,
+    rainStrength: shaping.rainStrength,
+    rainUnevenness: shaping.rainUnevenness,
     waterEnabled: shaping.waterEnabled,
     waterRivers: shaping.waterRivers,
     waterLakes: shaping.waterLakes,
@@ -519,6 +540,9 @@ function sameShaping(a: ShapingParams, b: ShapingParams): boolean {
     a.erosionTalus === b.erosionTalus &&
     a.erosionStrength === b.erosionStrength &&
     a.edgeFlatten === b.edgeFlatten &&
+    a.rainEnabled === b.rainEnabled &&
+    a.rainStrength === b.rainStrength &&
+    a.rainUnevenness === b.rainUnevenness &&
     a.waterEnabled === b.waterEnabled &&
     a.waterRivers === b.waterRivers &&
     a.waterLakes === b.waterLakes &&

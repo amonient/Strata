@@ -14,19 +14,29 @@ import {
   MIN_LOWEST_SUMMIT,
   MIN_MOUNTAIN_SIZE,
 } from './mountainLayout.ts'
-import { gradientNoise2D } from './noise.ts'
+import { gradientNoise2D, seedToUint32 } from './noise.ts'
+import {
+  addRain,
+  listRainBlocks,
+  makeRainChange,
+  RAIN_RANGES,
+  windowOfBlock,
+  windowWithRain,
+} from './rain.ts'
+import type { RainBlock, RainChange } from './rain.ts'
 import { createTerrainField, LATTICE_PERIOD } from './terrainField.ts'
 import type { TerrainField } from './terrainField.ts'
 import {
   cropWindow,
   findSamples,
   marginOfNeighbour,
+  measureRange,
   needsSharedEdges,
   sampleWindow,
   windowOfNeighbour,
   windowOfTile,
 } from './sampling.ts'
-import type { SampledArea, SampleWindow } from './sampling.ts'
+import type { HeightRange, SampledArea, SampleWindow } from './sampling.ts'
 import {
   fadeFromEdge,
   moveEdges,
@@ -176,6 +186,12 @@ function validateParams(params: TerrainParams): void {
 
   if (typeof params.waterEnabled !== 'boolean') {
     throw new RangeError('waterEnabled must be a boolean.')
+  }
+  if (typeof params.rainEnabled !== 'boolean') {
+    throw new RangeError('rainEnabled must be a boolean.')
+  }
+  for (const name of ['rainStrength', 'rainUnevenness'] as const) {
+    assertRange(name, params[name], RAIN_RANGES[name][0], RAIN_RANGES[name][1])
   }
   for (const name of ['waterRivers', 'waterLakes', 'waterRiverWidth'] as const) {
     assertRange(name, params[name], WATER_RANGES[name][0], WATER_RANGES[name][1])
@@ -383,12 +399,6 @@ function applyEdgeFlatten(
   }
 }
 
-/** Raw heights that become 0 and 1. */
-interface HeightRange {
-  lowest: number
-  highest: number
-}
-
 /** What neighbours need to know about the centre map to fit next to it. */
 export interface CentreRecord extends HeightRange {
   /** Its edges after erosion and softening. Only when either is on. */
@@ -405,6 +415,8 @@ export interface GenerateTerrainOptions {
   mapSize?: number
   /** Raw heights of `listSampleAreas`, made beforehand; missing ones are made here. */
   samples?: readonly SampledArea[]
+  /** Rain on the blocks of `listRainedAreas`, made beforehand; missing ones are made here. */
+  rain?: readonly RainChange[]
   /**
    * The finished terrain without ski runs, from settings with the same
    * `terrainKey`. Only runs are added to it then, in place.
@@ -419,17 +431,6 @@ export interface GeneratedTerrain {
   centre: CentreRecord
   /** Only with `keepWithoutRuns`, and only when ski runs were asked for. */
   withoutRuns?: Float32Array
-}
-
-function measureRange(data: Float32Array): HeightRange {
-  let lowest = Infinity
-  let highest = -Infinity
-  for (let i = 0; i < data.length; i++) {
-    const height = data[i]
-    if (height < lowest) lowest = height
-    if (height > highest) highest = height
-  }
-  return { lowest, highest }
 }
 
 /** Approximate range of the whole grid of tiles; the same for every tile. */
@@ -522,6 +523,31 @@ function shapeHeights(
     }
 
     data[i] = height
+  }
+}
+
+/**
+ * Lets rain fall on blocks of raw heights. `range` is that of the centre map.
+ * The same wherever it runs, so helpers can make blocks for the generator.
+ */
+export function createRainMaker(
+  params: TerrainParams,
+  range: HeightRange,
+  mapSize = getMapSizeMeters(params.resolution),
+  field = createTerrainField(params, mapSize),
+  grid = measureGridRange(field),
+): (raw: Float32Array, block: RainBlock) => RainChange {
+  const settings = {
+    strength: params.rainStrength,
+    unevenness: params.rainUnevenness,
+    seed: seedToUint32(params.seed),
+    cell: mapSize / (params.resolution - 1),
+    worldHeight: params.worldHeight,
+  }
+  return (raw, block) => {
+    const ground = raw.slice()
+    shapeHeights(ground, params, field.reliefScale, { ...range, grid }, windowOfBlock(block))
+    return makeRainChange(ground, block, settings)
   }
 }
 
@@ -846,6 +872,8 @@ function finishNeighbour(
  * 2. Normalize the raw field to [0, 1] using its actual min/max, steepen
  *    mid-slopes with `cliffSteepness`, blend in terracing (when enabled), lift
  *    by `valleyFloor`, then optionally invert (`height = 1 - height`).
+ *    When `rainEnabled` is true, wear the slopes with rain (see `rain.ts`),
+ *    together with the ground beyond the edges.
  * 3. When `erosionIterations > 0` and `erosionStrength > 0`, relax steep
  *    slopes with thermal/talus erosion over the interior cells: material
  *    above `erosionTalus` slides from higher cells toward lower neighbours.
@@ -933,26 +961,61 @@ function makeTerrain(
   const field = createTerrainField(params, mapSize)
   const sampleRaw = (area: SampleWindow) =>
     findSamples(samples, area) ?? sampleWindow(field, resolution, area)
+  const grid = params.rainEnabled || !isCentreTile(tile) ? measureGridRange(field) : undefined
+  /** Shaped heights of an area, with rain if there is any. `raw` covers `sampled`. */
+  const shapeArea = (
+    raw: Float32Array,
+    sampled: SampleWindow,
+    area: SampleWindow,
+    range: HeightRange,
+  ): Float32Array => {
+    const data = cropWindow(raw, sampled, area)
+    shapeHeights(data, params, field.reliefScale, { ...range, grid }, area)
+    if (!params.rainEnabled) return data
+    const rainOn = createRainMaker(params, range, mapSize, field, grid)
+    const changes = listRainBlocks([area]).map(
+      (block) =>
+        options.rain?.find(({ x, y }) => x === block.x && y === block.y) ??
+        rainOn(cropWindow(raw, sampled, windowOfBlock(block)), block),
+    )
+    addRain(data, area, changes)
+    return data
+  }
   let data: Float32Array
   let centre: CentreRecord
 
-  if (isCentreTile(tile)) {
-    ;({ data, centre } = makeCentre(params, field, mapSize, sampleRaw))
-  } else {
-    centre = options.centre ?? makeCentre(params, field, mapSize, sampleRaw).centre
-    const range = { ...centre, grid: measureGridRange(field) }
-    const sampled = windowOfNeighbour(params, tile, mapSize)
+  const makeCentre = (): { data: Float32Array; centre: CentreRecord } => {
+    const area = windowOfTile({ x: 0, y: 0 }, resolution)
+    const sampled = params.rainEnabled ? windowWithRain(area) : area
     const raw = sampleRaw(sampled)
-    const shapedWindow = (window: SampleWindow) => {
-      const heights = cropWindow(raw, sampled, window)
-      shapeHeights(heights, params, field.reliefScale, range, window)
-      return heights
-    }
+    // The range is that of the map alone, also when there is rain around it.
+    const range = measureRange(params.rainEnabled ? cropWindow(raw, sampled, area) : raw)
+    let data = raw
+    if (params.rainEnabled) data = shapeArea(raw, sampled, area, range)
+    else shapeHeights(data, params, field.reliefScale, range, area)
+    const shift = finishAlone(data, params, field, { x: 0, y: 0 }, mapSize)
+    if (!needsSharedEdges(params)) return { data, centre: range }
+    return { data, centre: { ...range, edges: readEdges(data, resolution), shift } }
+  }
+
+  if (isCentreTile(tile)) {
+    ;({ data, centre } = makeCentre())
+  } else {
+    centre =
+      options.centre ??
+      (needsSharedEdges(params)
+        ? makeCentre().centre
+        : measureRange(sampleRaw(windowOfTile({ x: 0, y: 0 }, resolution))))
+    const own = windowOfNeighbour(params, tile, mapSize)
+    const sampled = params.rainEnabled ? windowWithRain(own) : own
+    const shaped = shapeArea(sampleRaw(sampled), sampled, own, centre)
     if (centre.edges === undefined) {
-      data = shapedWindow(windowOfTile(tile, resolution))
+      data = shaped
       finishAlone(data, params, field, tile, mapSize)
     } else {
-      data = finishNeighbour(params, tile, mapSize, { ...centre, edges: centre.edges }, shapedWindow)
+      data = finishNeighbour(params, tile, mapSize, { ...centre, edges: centre.edges }, (window) =>
+        cropWindow(shaped, own, window),
+      )
     }
   }
 
@@ -972,22 +1035,4 @@ function makeTerrain(
     sea: params.islandMode ? Math.fround(params.islandBorderHeight) : null,
   }
   return { data, centre, water: applyWater(map, params) }
-}
-
-/** The centre map up to softening, and what its neighbours need to know about it. */
-function makeCentre(
-  params: TerrainParams,
-  field: TerrainField,
-  mapSize: number,
-  sampleRaw: (area: SampleWindow) => Float32Array,
-): { data: Float32Array; centre: CentreRecord } {
-  const { resolution } = params
-  const tile: TerrainTile = { x: 0, y: 0 }
-  const area = windowOfTile(tile, resolution)
-  const data = sampleRaw(area)
-  const range = measureRange(data)
-  shapeHeights(data, params, field.reliefScale, range, area)
-  const shift = finishAlone(data, params, field, tile, mapSize)
-  if (!needsSharedEdges(params)) return { data, centre: range }
-  return { data, centre: { ...range, edges: readEdges(data, resolution), shift } }
 }
