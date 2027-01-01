@@ -51,6 +51,7 @@ public class SkiRunGizmos : MonoBehaviour
     TextAsset loaded;
 
     bool[] forestCells;     // null when the file has no forests
+    int forestCount;
     TerrainData forestTerrain;
     Mesh forestMesh;        // heights are relative to the terrain
     Vector3[] forestLines;
@@ -75,6 +76,9 @@ public class SkiRunGizmos : MonoBehaviour
         data = parsed;
         loaded = skiData;
         forestCells = UnpackForest(data.forest);
+        forestCount = 0;
+        if (forestCells != null)
+            foreach (bool cell in forestCells) if (cell) forestCount++;
         ClearForestShapes();
         waterCells = UnpackWater(data.water);
         riverBounds = waterCells == null ? null : Array.ConvertAll(data.water.rivers, FindBounds);
@@ -117,10 +121,20 @@ public class SkiRunGizmos : MonoBehaviour
     /// Whether forest may grow at a position in the world. Its height does not matter.
     public bool IsForest(Vector3 worldPosition)
     {
-        if (!Load() || forestCells == null) return false;
         Vector3 local = worldPosition - transform.position;
-        return IsForestCell(Mathf.FloorToInt(local.x / data.forest.cellSize), Mathf.FloorToInt(local.z / data.forest.cellSize));
+        return IsForestAt(local.x, local.z);
     }
+
+    /// The same for a place on the terrain: metres east and north of its south-west corner.
+    public bool IsForestAt(float x, float z) =>
+        Load() && forestCells != null &&
+        IsForestCell(Mathf.FloorToInt(x / data.forest.cellSize), Mathf.FloorToInt(z / data.forest.cellSize));
+
+    /// Whether a file that can be read is chosen.
+    public bool HasData => Load();
+
+    /// Square metres of the terrain where forest may grow.
+    public float ForestArea => Load() && forestCells != null ? forestCount * data.forest.cellSize * data.forest.cellSize : 0;
 
     /// Whether a position in the world is in a river, a lake or the sea. Its height does not matter.
     public bool IsWater(Vector3 worldPosition)
@@ -391,8 +405,6 @@ public class SkiRunGizmos : MonoBehaviour
                 float north = Mathf.Max(Mathf.Abs(northWest - southWest), Mathf.Abs(northEast - southEast)) * terrain.size.y / stepZ;
                 steepest = Mathf.Max(steepest, east * east + north * north);
             }
-        int count = 0;
-        foreach (bool cell in forestCells) if (cell) count++;
-        Debug.Log($"Forests may cover {100f * count / forestCells.Length:F0}% of the terrain. Steepest ground in them: {Mathf.Atan(Mathf.Sqrt(steepest)) * Mathf.Rad2Deg:F1} degrees.", this);
+        Debug.Log($"Forests may cover {100f * forestCount / forestCells.Length:F0}% of the terrain. Steepest ground in them: {Mathf.Atan(Mathf.Sqrt(steepest)) * Mathf.Rad2Deg:F1} degrees.", this);
     }
 }
