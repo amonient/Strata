@@ -3,10 +3,21 @@ import { describe, it } from 'node:test'
 import { buildTerrainParams, TERRAIN_PRESETS } from '../presets.ts'
 import type { ShapingParams } from '../presets.ts'
 import type { TerrainParams } from '../types/terrain.ts'
-import { generateTerrain } from './generateHeightmap.ts'
-import { sampleInParallel } from './samplePool.ts'
-import type { Helper, SampleBandRequest } from './samplePool.ts'
-import { countHelpers, listSampleAreas, MAX_HELPERS, sampleWindow, splitIntoBands } from './sampling.ts'
+import { createRainMaker, generateTerrain } from './generateHeightmap.ts'
+import { listRainBlocks } from './rain.ts'
+import { rainInParallel, sampleInParallel } from './samplePool.ts'
+import type { Helper, RainBlockRequest, SampleBandRequest } from './samplePool.ts'
+import {
+  countHelpers,
+  cropSamples,
+  listRainedAreas,
+  listSampleAreas,
+  MAX_HELPERS,
+  measureRange,
+  sampleWindow,
+  splitIntoBands,
+  windowOfTile,
+} from './sampling.ts'
 import type { SampledArea } from './sampling.ts'
 import { createTerrainField } from './terrainField.ts'
 import { centreKey, terrainKey } from './terrainKey.ts'
@@ -101,26 +112,26 @@ describe('countHelpers', () => {
   })
 })
 
+class FakeHelper<Request = SampleBandRequest> implements Helper {
+  onmessage: Helper['onmessage'] = null
+  onerror: Helper['onerror'] = null
+  onmessageerror: Helper['onmessageerror'] = null
+  terminated = false
+  readonly answer: (helper: FakeHelper<Request>, request: Request) => void
+
+  constructor(answer: FakeHelper<Request>['answer']) {
+    this.answer = answer
+  }
+  postMessage(request: Request): void {
+    this.answer(this, request)
+  }
+  terminate(): void {
+    this.terminated = true
+  }
+}
+
 describe('sampleInParallel', () => {
   const params = paramsFor('sharp-alpine', 65)
-
-  class FakeHelper implements Helper {
-    onmessage: Helper['onmessage'] = null
-    onerror: Helper['onerror'] = null
-    onmessageerror: Helper['onmessageerror'] = null
-    terminated = false
-    readonly answer: (helper: FakeHelper, request: SampleBandRequest) => void
-
-    constructor(answer: FakeHelper['answer']) {
-      this.answer = answer
-    }
-    postMessage(request: SampleBandRequest): void {
-      this.answer(this, request)
-    }
-    terminate(): void {
-      this.terminated = true
-    }
-  }
   const reply = (delay: number) => (helper: FakeHelper, request: SampleBandRequest) => {
     setTimeout(() => {
       const event = { data: sampleBand(request) } as MessageEvent
@@ -174,6 +185,76 @@ describe('sampleInParallel', () => {
     await assert.rejects(result, { name: 'AbortError' })
     assert.ok(helpers.every(({ terminated }) => terminated))
     await assert.rejects(start([reply(1)], controller.signal).result, { name: 'AbortError' })
+  })
+})
+
+describe('rainInParallel', () => {
+  type Answer = FakeHelper<RainBlockRequest>['answer']
+  const wet = { rainEnabled: true }
+  const reply = (delay: number): Answer => (helper, { params, range, raw, block }) => {
+    setTimeout(() => {
+      const event = { data: createRainMaker(params, range)(raw, block).change } as MessageEvent
+      helper.onmessage?.call(helper as unknown as Worker, event)
+    }, delay)
+  }
+  const failAfter = (count: number): Answer => {
+    let answered = 0
+    return (helper, request) => {
+      if (answered++ < count) return reply(1)(helper, request)
+      setTimeout(() => {
+        const event = { preventDefault() {} } as ErrorEvent
+        helper.onerror?.call(helper as unknown as AbstractWorker, event)
+      }, 1)
+    }
+  }
+  const start = (params: TerrainParams, answers: Answer[], signal?: AbortSignal) => {
+    const samples = sampleInBands(params, 3)
+    const range = measureRange(cropSamples(samples[0], windowOfTile({ x: 0, y: 0 }, params.resolution)))
+    const blocks = listRainBlocks(listRainedAreas(params, getMapSizeMeters(params.resolution), false))
+    const helpers: FakeHelper<RainBlockRequest>[] = []
+    const create = () => {
+      const helper = new FakeHelper(answers[helpers.length])
+      helpers.push(helper)
+      return helper
+    }
+    return {
+      samples,
+      helpers,
+      result: rainInParallel(params, range, samples, blocks, answers.length, create, signal),
+    }
+  }
+
+  const cases: [string, TerrainParams][] = [
+    ['the centre', paramsFor('sharp-alpine', 65, wet)],
+    ['a neighbour', paramsFor('sharp-alpine', 65, wet, { x: 1, y: -1 })],
+    ['an island', paramsFor('fractured-island-crags', 65, wet, { x: 0, y: 1 })],
+    ['a neighbour with erosion', paramsFor('sharp-alpine', 65, { ...wet, erosionIterations: 5 }, { x: -1, y: 0 })],
+  ]
+  for (const [name, params] of cases) {
+    it(`gives the same rain in any order, and what is missing is made: ${name}`, async () => {
+      const { samples, helpers, result } = start(params, [reply(9), reply(1), reply(4)])
+      const rain = await result
+      assert.ok(rain)
+      assert.ok(helpers.every(({ terminated }) => terminated))
+      const alone = generateTerrain(params)
+      assert.deepEqual(generateTerrain(params, { samples, rain }), alone)
+      assert.deepEqual(generateTerrain(params, { rain: rain.slice(1).reverse() }), alone)
+    })
+  }
+
+  it('gives up without an error when a helper fails halfway', async () => {
+    const { helpers, result } = start(paramsFor('sharp-alpine', 65, wet), [reply(5), failAfter(1)])
+    assert.equal(await result, null)
+    assert.ok(helpers.every(({ terminated }) => terminated))
+  })
+
+  it('stops when it is aborted', async () => {
+    const controller = new AbortController()
+    const params = paramsFor('sharp-alpine', 65, wet)
+    const { helpers, result } = start(params, [reply(20), reply(20)], controller.signal)
+    controller.abort()
+    await assert.rejects(result, { name: 'AbortError' })
+    assert.ok(helpers.every(({ terminated }) => terminated))
   })
 })
 

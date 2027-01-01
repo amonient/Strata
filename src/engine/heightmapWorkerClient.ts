@@ -1,7 +1,16 @@
 import type { Heightmap, TerrainParams, WaterData } from '../types/terrain.ts'
 import type { CentreRecord } from './generateHeightmap.ts'
-import { sampleInParallel } from './samplePool.ts'
-import { countHelpers, listSampleAreas } from './sampling.ts'
+import { listRainBlocks } from './rain.ts'
+import type { RainChange } from './rain.ts'
+import { rainInParallel, sampleInParallel } from './samplePool.ts'
+import {
+  countHelpers,
+  cropSamples,
+  listRainedAreas,
+  listSampleAreas,
+  measureRange,
+  windowOfTile,
+} from './sampling.ts'
 import type { SampledArea } from './sampling.ts'
 import { centreKey, terrainKey } from './terrainKey.ts'
 import type {
@@ -53,7 +62,7 @@ export function generateThumbnailInWorker(params: TerrainParams): Promise<Height
  * `AbortError`. The returned Float32Array buffer is transferred, not copied.
  * `onProgress` reports how far making the ski runs has come.
  *
- * The slowest part of a large map, sampling the mountains, is shared between
+ * The slowest parts of a large map, sampling the mountains and rain, are shared between
  * helpers on as many cores as the machine has to spare. How many that are, and
  * whether they can be used at all, never changes the result.
  *
@@ -81,6 +90,11 @@ export async function generateHeightmapInWorker(
     const samples = await sampleWithHelpers(params, request.centre !== undefined, signal)
     if (samples !== null) {
       request.samples = samples
+      const rain = await rainWithHelpers(params, samples, request.centre, signal)
+      if (rain !== null) {
+        request.rain = rain
+        for (const { change } of rain) transfer.push(change.buffer as ArrayBuffer)
+      }
       for (const { bands } of samples) {
         for (const band of bands) transfer.push(band.buffer as ArrayBuffer)
       }
@@ -114,6 +128,27 @@ async function sampleWithHelpers(
       name: 'strata-sampling',
     })
   return sampleInParallel(params, areas, helpers, createHelper, signal)
+}
+
+/** Let rain fall on several cores, or return null to leave it to the worker. */
+async function rainWithHelpers(
+  params: TerrainParams,
+  samples: readonly SampledArea[],
+  centre: CentreRecord | undefined,
+  signal?: AbortSignal,
+): Promise<RainChange[] | null> {
+  if (!params.rainEnabled) return null
+  const areas = listRainedAreas(params, getMapSizeMeters(params.resolution), centre !== undefined)
+  const blocks = listRainBlocks(areas)
+  // Without a record, the samples start with those of the centre.
+  const range =
+    centre ?? measureRange(cropSamples(samples[0], windowOfTile({ x: 0, y: 0 }, params.resolution)))
+  const { lowest, highest } = range
+  const helpers = Math.min(blocks.length, countHelpers(navigator.hardwareConcurrency, Infinity))
+  if (helpers === 0) return null
+  const createHelper = () =>
+    new Worker(new URL('./rain.worker.ts', import.meta.url), { type: 'module', name: 'strata-rain' })
+  return rainInParallel(params, { lowest, highest }, samples, blocks, helpers, createHelper, signal)
 }
 
 function runWorker(

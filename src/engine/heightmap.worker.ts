@@ -13,7 +13,7 @@ interface WorkerScope {
 const workerScope = self as unknown as WorkerScope
 
 workerScope.onmessage = (event) => {
-  const { id, params, kind, centre, samples, withoutRuns } = event.data
+  const { id, params, kind, centre, samples, rain, withoutRuns } = event.data
 
   try {
     const { heightmap, ...rest } =
@@ -24,6 +24,7 @@ workerScope.onmessage = (event) => {
           : generateTerrain(params, {
               centre,
               samples,
+              rain,
               withoutRuns,
               keepWithoutRuns: withoutRuns === undefined,
               onSkiProgress: (done, total) => {

@@ -158,6 +158,24 @@ export function cropWindow(data: Float32Array, from: SampleWindow, area: SampleW
   return result
 }
 
+/** Copy a window out of an area that holds all of it. */
+export function cropSamples({ area, bands }: SampledArea, window: SampleWindow): Float32Array {
+  const result = new Float32Array(window.width * window.height)
+  const left = window.column - area.column
+  const top = window.row - area.row
+  let bandTop = 0
+  for (const band of bands) {
+    const rows = band.length / area.width
+    const last = Math.min(bandTop + rows, top + window.height)
+    for (let row = Math.max(bandTop, top); row < last; row++) {
+      const start = (row - bandTop) * area.width + left
+      result.set(band.subarray(start, start + window.width), (row - top) * window.width)
+    }
+    bandTop += rows
+  }
+  return result
+}
+
 /** Join the bands of `area`, or return null when `samples` does not hold it. */
 export function findSamples(
   samples: readonly SampledArea[] | undefined,
