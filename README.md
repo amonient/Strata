@@ -82,7 +82,7 @@ From the project folder, run any of the following:
 
 ```sh
 npm test           # engine, ski slopes, export, 2D/3D preview, ski overlay, preset, and preset-file tests
-npm run ski:report # measure ski runs against SKI_SPEC.md (Ski Resort; -- --preset=all --soften for the others)
+npm run ski:report # measure ski runs against SKI_SPEC.md (Ski Resort; -- --preset=all --soften for the others, -- --rain=25 with rain)
 npm run typecheck  # TypeScript check
 npm run build      # typecheck and create the production build in dist/
 npm run preview    # serve the production build after building
@@ -112,7 +112,7 @@ The terrain fills the window. Pick a group of settings on the left and change it
    - **Mountains**: how close, sharp and deep the ridges are.
    - **Cliffs**: steeper faces, broken rock and terraces.
    - **Coast**: turns the terrain into an island on flat land or water.
-   - **Erosion**: lets loose rock slide down steep slopes.
+   - **Erosion**: **Rain** carves gullies into the slopes and leaves sediment below them. Peaks wear down a little too, and large maps take a few seconds longer. **Rockslides** let loose rock slide down steep slopes.
    - **Edges**: levels the outer edge to meet flat land.
 4. **Rivers and lakes.** Fills hollows with lakes and cuts shallow river beds. Rivers rise from small lakes. Rivers end in a lake before they reach a neighbouring terrain, or run into the sea with **Coast** on. Ski runs and forests keep clear of them.
 5. **Ski runs.** Set how many easy, intermediate and hard runs you want. Each run is checked against limits for gradient, turns, side tilt and spacing. If some do not fit, the panel says why; **Soften mountains for skiing** often helps. Strata picks the lift hubs, or press **Add top hub** or **Add bottom hub** and click the map to place your own.

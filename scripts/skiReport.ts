@@ -7,6 +7,7 @@
  *   npm run ski:report -- --preset=all     every starter preset, or one by its id
  *   npm run ski:report -- --soften         with "Soften mountains for skiing" on
  *   npm run ski:report -- --water          with rivers and lakes
+ *   npm run ski:report -- --rain=25        with rain at a strength in percent
  *   npm run ski:report -- --set=worldHeight=2500,cliffSteepness=0.4   change any number
  *
  * The spec's targets are for summits of 1500 m, so that is the height used here.
@@ -47,6 +48,8 @@ const flag = (name: string) =>
 const requestedRuns = flag('runs') === undefined ? null : Number(flag('runs'))
 const soften = args.includes('--soften')
 const withWater = args.includes('--water')
+/** Strength of the rain in percent, or null without rain. */
+const rain = flag('rain') === undefined ? null : Number(flag('rain'))
 const edits = Object.fromEntries(
   (flag('set') ?? '')
     .split(',')
@@ -90,6 +93,7 @@ function measureCase(preset: (typeof TERRAIN_PRESETS)[number], resolution: numbe
       ...edits,
       softenMountains: soften,
       waterEnabled: withWater,
+      ...(rain === null ? {} : { rainEnabled: true, rainStrength: rain / 100 }),
       skiSlopesEnabled: true,
     },
     resolution,
@@ -114,7 +118,7 @@ function measureCase(preset: (typeof TERRAIN_PRESETS)[number], resolution: numbe
 
   const terrain = measureTerrain(toMap(original.data))
   // The terrain rules are about the Ski Resort preset as it comes.
-  const isResort = preset.id === 'ski-resort' && !soften && Object.keys(edits).length === 0
+  const isResort = preset.id === 'ski-resort' && !soften && rain === null && Object.keys(edits).length === 0
   const resortOnly = (pass: boolean) => (isResort ? pass : null)
   const terrainChecks: Check[] = [
     {
@@ -301,7 +305,8 @@ function measureCase(preset: (typeof TERRAIN_PRESETS)[number], resolution: numbe
     {
       label: `time${target && Number.isFinite(target.seconds) ? ` (< ${target.seconds} s)` : ''}`,
       value: `${seconds.toFixed(1)} s`,
-      pass: target && Number.isFinite(target.seconds) ? seconds < target.seconds : null,
+      // The app shares rain between cores, which this report does not.
+      pass: target && Number.isFinite(target.seconds) && rain === null ? seconds < target.seconds : null,
     },
   ]
   // Without runs the terrain must be exactly the terrain without ski slopes.
