@@ -170,6 +170,9 @@ public class StrataImporter : EditorWindow
                 if (EditorUtility.DisplayCancelableProgressBar("Import terrains", $"Terrain {count + 1} of {list.terrains.Length}", (float)count / list.terrains.Length)) break;
                 existing.TryGetValue(listed.raw, out var terrain);
                 if (!ImportOne(folder, list, listed, terrain, parent, layers, Paints(listed))) unpainted.Add(listed.raw);
+                // Now, not with the others at the end: where a deleted terrain is made again, making
+                // the next one reads this one back from its still empty file.
+                AssetDatabase.SaveAssetIfDirty(AssetDatabase.LoadAssetAtPath<TerrainData>(AssetPath(folder, listed)));
                 count++;
             }
         }
