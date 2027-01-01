@@ -133,7 +133,7 @@ The same settings and seed always make the same terrain. Rarely needed settings 
 2. Import the `.raw` file into a terrain, and put the matching `.json` file into `Assets`.
 3. Add **Ski Run Gizmos** to the terrain and drag the `.json` file onto **Ski Data**. Turn on **Gizmos** in the Scene view if nothing shows.
 
-The Inspector can hide the runs, the forests, or just the forest fill or outline, and sets the forest color. If ground shows through the forest layer, raise **Forest Lift**. **Check Heights** in the component's menu compares the file with the terrain. **Show Water** and **Water Color** do the same for rivers and lakes. Your own scripts can call `IsForest(worldPosition)`, for example to place trees, and `IsWater(worldPosition)`.
+The Inspector can hide the runs, the forests, or just the forest fill or outline, and sets the forest color. If ground shows through the forest layer, raise **Forest Lift**. **Check Heights** in the component's menu compares the file with the terrain. **Show Water** and **Water Color** do the same for rivers and lakes. Your own scripts can call `IsForest(worldPosition)`, for example to place things of your own, and `IsWater(worldPosition)`.
 
 ## Textures in Unity
 
@@ -150,17 +150,38 @@ The Inspector can hide the runs, the forests, or just the forest fill or outline
 - Snow lines meet across neighbouring terrains. Rock and scree can be slightly off at a border, because each terrain only knows the slope on its own side.
 - Unity's URP and Built-in terrain shaders draw four layers at a time, so more than four cost more. Surfaces that a terrain does not have are left out.
 
+## Trees in Unity
+
+[`unity/StrataTrees.cs`](unity/StrataTrees.cs) fills the forest areas with your own tree prefabs, as Unity terrain trees.
+
+1. Copy `StrataTrees.cs` and `SkiRunGizmos.cs` into your project's `Assets` folder.
+2. Set up **Ski Run Gizmos** on the terrain as described above, with a file that was saved while **Forest** was on.
+3. Add **Strata Trees** to the terrain. Put your trees in **Prefabs**, and set **How Common** for each, the spacing and the sizes.
+4. Press **Plant trees**.
+
+What a prefab needs:
+
+- **A collider**, such as a Capsule Collider, if the trees should be solid. It grows and shrinks with the tree.
+- **An LOD Group** on its top object, if the trees should be turned at random. Without one they all face the same way, and a prefab whose mesh is not on the top object does not show at all.
+
+Good to know:
+
+- Planting again replaces all trees of the kinds in the list, and those from the last planting, also ones you placed by hand. It asks first and cannot be undone. Other kinds of trees stay.
+- The same terrain and settings always give the same trees. Other prefabs take the same places.
+- Trees follow the forest areas and the ground from when they were planted. Plant again after you change either.
+- Many trees take longer to draw. On a 16 km terrain the default spacing can give 2 million, so choose a larger **Spacing** if the game gets slow.
+
 ## Several terrains in Unity
 
 [`unity/StrataImporter.cs`](unity/StrataImporter.cs) imports everything that **Save several terrains** saved, and puts the terrains side by side.
 
-1. Copy `StrataImporter.cs`, `SkiRunGizmos.cs` and `StrataTextures.cs` from [`unity`](unity) into your project's `Assets` folder, replacing older versions.
+1. Copy `StrataImporter.cs`, `SkiRunGizmos.cs`, `StrataTextures.cs` and `StrataTrees.cs` from [`unity`](unity) into your project's `Assets` folder, replacing older versions.
 2. In Strata, open **Export**, choose the terrains and press **Choose folder and save**. Pick the `Assets` folder. The files go into a folder **Strata Terrains** in it.
-3. In Unity, open the scene and choose **Strata > Import terrains**. If you saved textures, choose a Terrain Layer for each surface. Press **Import**.
+3. In Unity, open the scene and choose **Strata > Import terrains**. If you saved textures, choose a Terrain Layer for each surface. If you saved forests, add your tree prefabs under **Trees**. Press **Import**.
 
 To update the terrains, save them again and import again. Good to know:
 
-- The terrains in the scene are updated in place. Objects and trees on them stay, but may need moving. Import asks before it replaces heights and textures of terrains imported before, in any scene, and cannot be undone.
+- The terrains in the scene are updated in place. Objects on them stay, but may need moving. So do trees, unless **Plant when importing** is on. **Plant trees now** plants without importing. Import asks before it replaces heights and textures of terrains imported before, in any scene, and cannot be undone.
 - With the same settings, saving adds to the terrains in the folder, and continues a save that you stopped. With other settings, Strata asks before it replaces them.
 - Unity cannot import a set until all of it is saved.
 - Terrains that are no longer in the set stay in your scene, and Import names them.

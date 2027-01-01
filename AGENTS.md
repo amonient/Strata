@@ -33,7 +33,8 @@ npm run preview    # serve the production build locally
 ├── unity/
 │   ├── SkiRunGizmos.cs           # Unity script that draws the exported ski, forest and water data as gizmos
 │   ├── StrataImporter.cs         # Unity editor window that imports a set of terrains
-│   └── StrataTextures.cs         # Unity script that paints a terrain with the exported ground surfaces
+│   ├── StrataTextures.cs         # Unity script that paints a terrain with the exported ground surfaces
+│   └── StrataTrees.cs            # Unity script that plants the user's tree prefabs in the exported forests
 ├── scripts/
 │   ├── skiReport.ts              # npm run ski:report
 │   └── offlinePlugin.ts          # Vite plugin that writes the service worker (sw.js)
@@ -330,6 +331,12 @@ Surfaces say what the ground is made of, for Unity's terrain textures. The UI ca
   - `strata-unfinished.json` has the same shape and names the finished terrains of a save that has not ended, so that it can be continued. Unity ignores it.
   - `settingsKey` decides whether two sets fit together; add settings there that change any file. Never delete other files in the folder.
   - Terrains for a set are made with `keep: false`, because their buffers move to the files worker. The remembered terrain of `heightmapWorkerClient.ts` must never be transferred.
+- **Trees in Unity (`unity/StrataTrees.cs`):** plants Unity terrain trees in the forest areas that `SkiRunGizmos` reads. `StrataImporter` gives all terrains of a set the same settings. Keep its class and field names, because scenes refer to them.
+  - Trees stand on one endless grid of squares, 0.9 spacings wide, that counts from the terrain's position in its parent. Each square has one place from an integer hash. Of two places closer than half the spacing, the lower rank is left out. That choice never looks at forests or terrain edges, so neighbours agree. Changing the grid, `Hash` or what its numbers are for moves every tree in the user's projects.
+  - The list of prefabs decides only which kind stands at a place. Kinds that are neither in the list nor in `planted` are never touched.
+  - Nothing changes before every check has passed. At most `MostTrees` on one terrain, which allows the default spacing on any map.
+  - `StrataImporter` saves each terrain's data before it makes the next one. Otherwise Unity can read a terrain that was deleted and made again back from its still empty file.
+  - Test Unity scripts in a new, temporary project, never in one of the user's.
 - **Unity Terrain Import Raw checklist (also documented at the top of `exportRaw.ts`):**
   - Depth: **16 Bit** (headerless unsigned 16-bit; file size must be `resolution * resolution * 2`).
   - Resolution: exact exported `width x height`. Supported presets use Unity's standard power-of-two + 1 sizes (`33`, `65`, `129`, `257`, `513`, `1025`, `2049`, `4097`), and the importer field must match the file.

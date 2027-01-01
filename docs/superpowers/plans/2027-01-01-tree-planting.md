@@ -14,7 +14,7 @@
 
 - No change to `src/`, the export files or the forest rules. Files without forests or water must keep loading.
 - Keep class names and serialized field names of the existing scripts; scenes refer to them.
-- Defaults and ranges: How common 1 (1-10), Spacing 8 m (3-30), Size 80-120% (50-200). At most 2,000,000 trees on one terrain.
+- Defaults and ranges: How common 1 (1-10), Spacing 8 m (3-30), Size 80-120% (50-200). At most 4,000,000 trees on one terrain.
 - The same terrain and settings give the same trees. No `UnityEngine.Random`, no time.
 - Never change the user's prefabs.
 - Unity runs only in a new temporary project in the scratchpad, never in an existing one.

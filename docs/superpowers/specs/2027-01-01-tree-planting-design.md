@@ -56,7 +56,7 @@ Colliders come from the prefab, with **Enable Tree Colliders** on the terrain's 
 - Trees turn only if the prefab has an **LOD Group**. Without one they all face the same way.
 - Without an LOD Group, a prefab whose mesh is on a child object does not show at all. The window warns about both.
 - Colliders follow a tree's size and stop a moving ball in Play mode. Capsule and box colliders work, also on child objects.
-- 100,000 trees take less than a second to plant and save. 1.6 million take 58 MB and drew in 31 ms a frame with a very simple tree, against 4 ms without trees. So 16 km terrains are practical; the limit is 2 million trees on one terrain *(builder's call)*, and above it the window asks for a larger spacing.
+- 100,000 trees take less than a second to plant and save. 1.6 million take 58 MB and drew in 31 ms a frame with a very simple tree, against 4 ms without trees. So 16 km terrains are practical; the limit is 4 million trees on one terrain, enough for the default spacing on any 16 km map *(builder's call)*, and above it the window asks for a larger spacing.
 
 ## Checks
 

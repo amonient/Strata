@@ -72,7 +72,7 @@ public class StrataTrees : MonoBehaviour
     [SerializeField, HideInInspector] List<GameObject> planted = new List<GameObject>();
 
     /// Trees that one terrain may get.
-    public const int MostTrees = 2000000;
+    public const int MostTrees = 4000000;
 
     // Width of a square of the grid, in spacings. Together with the trees that are left out for
     // being too close, this makes one tree per spacing squared.
@@ -279,7 +279,8 @@ public class StrataTrees : MonoBehaviour
     public static void DrawSettings(SerializedProperty property, StrataTreeSettings current)
     {
         var kinds = property.FindPropertyRelative(nameof(StrataTreeSettings.kinds));
-        EditorGUILayout.PropertyField(kinds, new GUIContent("Trees"), true);
+        if (kinds.arraySize == 0) kinds.isExpanded = true;
+        EditorGUILayout.PropertyField(kinds, new GUIContent("Prefabs"), true);
         for (int i = 0; i < kinds.arraySize; i++)
         {
             // Unity starts the first one of a list at 0.
