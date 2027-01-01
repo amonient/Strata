@@ -133,6 +133,22 @@ public class SkiRunGizmos : MonoBehaviour
     /// Whether a file that can be read is chosen.
     public bool HasData => Load();
 
+    /// Look at the file again the next time, as a new version of it does not look different.
+    public void ReadAgain() => loaded = null;
+
+    /// Square metres of forest in the text of a data file, or -1 if it cannot be read.
+    public static float FindForestArea(string json)
+    {
+        SkiData file = null;
+        try { file = JsonUtility.FromJson<SkiData>(json); }
+        catch (ArgumentException) { }
+        if (file == null || file.format != "strata-ski-data" || file.version != 1) return -1;
+        if (file.forest == null || file.forest.runs == null) return 0;
+        long cells = 0;
+        for (int i = 1; i < file.forest.runs.Length; i += 2) cells += file.forest.runs[i];
+        return cells * file.forest.cellSize * file.forest.cellSize;
+    }
+
     /// Square metres of the terrain where forest may grow.
     public float ForestArea => Load() && forestCells != null ? forestCount * data.forest.cellSize * data.forest.cellSize : 0;
 
@@ -284,7 +300,7 @@ public class SkiRunGizmos : MonoBehaviour
     }
 
     // A new version of the same file does not look different, so read it again after any change.
-    void OnValidate() => loaded = null;
+    void OnValidate() => ReadAgain();
 
     void OnDisable()
     {

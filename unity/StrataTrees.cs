@@ -71,7 +71,8 @@ public class StrataTrees : MonoBehaviour
     // Kinds from the last planting, so that one taken off the list goes the next time.
     [SerializeField, HideInInspector] List<GameObject> planted = new List<GameObject>();
 
-    const int MostTrees = 2000000;
+    /// Trees that one terrain may get.
+    public const int MostTrees = 2000000;
 
     // Width of a square of the grid, in spacings. Together with the trees that are left out for
     // being too close, this makes one tree per spacing squared.
@@ -87,13 +88,17 @@ public class StrataTrees : MonoBehaviour
         set => settings = value.Copy();
     }
 
-    /// About how many trees planting would give.
-    public int Estimate() => Estimate(settings);
+    /// How many trees the last planting gave.
+    public int Planted { get; private set; }
 
-    int Estimate(StrataTreeSettings by)
+    /// About how many trees planting would give.
+    public int Estimate() => Estimate(GetComponent<SkiRunGizmos>().ForestArea, settings);
+
+    /// The same for a number of square metres of forest.
+    public static int Estimate(float forestArea, StrataTreeSettings settings)
     {
-        float spacing = Mathf.Clamp(by.spacing, 3, 30);
-        return Mathf.RoundToInt(GetComponent<SkiRunGizmos>().ForestArea / (spacing * spacing));
+        float spacing = Mathf.Clamp(settings.spacing, 3, 30);
+        return Mathf.RoundToInt(forestArea / (spacing * spacing));
     }
 
     /// Whether the terrain has trees that planting with these settings would replace.
@@ -109,28 +114,41 @@ public class StrataTrees : MonoBehaviour
         return prototypes.Contains(true) && terrain.treeInstances.Any(tree => prototypes[tree.prototypeIndex]);
     }
 
-    /// Why these settings cannot be used on this terrain, or null.
-    public string FindProblem(StrataTreeSettings next)
+    string FindProblem()
     {
-        string problem = next.FindProblem();
+        string problem = settings.FindProblem();
         if (problem != null) return problem;
         if (GetComponent<Terrain>().terrainData == null) return $"{name} has no terrain data.";
         if (!GetComponent<SkiRunGizmos>().HasData)
             return $"{name} has no data file. In Ski Run Gizmos, choose the .json file that Strata saved with the terrain.";
-        int estimate = Estimate(next);
-        return estimate <= MostTrees ? null
-            : $"{name} would get about {Count(estimate)} trees, and the limit is {Count(MostTrees)}. Choose a larger spacing.";
+        return FindTooMany(name, Estimate());
     }
+
+    /// A message if a terrain would get more trees than the limit, or null.
+    public static string FindTooMany(string terrain, int estimate) => estimate <= MostTrees ? null
+        : $"{terrain} would get about {Count(estimate)} trees, and the limit is {Count(MostTrees)}. Choose a larger spacing.";
 
     /// Plant the trees. Returns false and changes nothing if something is missing.
     public bool Plant(out string message)
     {
-        message = FindProblem(settings);
+        GetComponent<SkiRunGizmos>().ReadAgain();
+        message = FindProblem();
         if (message != null) return false;
+        Replace();
+        message = GetComponent<SkiRunGizmos>().ForestArea > 0
+            ? $"Planted {Count(Planted)} trees."
+            : $"{name} has no forest areas, so it has no trees from Strata.";
+        return true;
+    }
+
+    /// Plant without checking anything. A terrain without a data file counts as one without forests.
+    public void Replace()
+    {
+        GetComponent<SkiRunGizmos>().ReadAgain();
         var next = settings.Copy();
         var terrain = GetComponent<Terrain>().terrainData;
         var trees = Scatter(next, terrain.size);
-        int count = trees.Count;
+        int count = Planted = trees.Count;
 
         // The same prefab may be in the list twice.
         var prefabs = next.kinds.Select(kind => kind.prefab).Distinct().ToList();
@@ -173,10 +191,6 @@ public class StrataTrees : MonoBehaviour
         EditorUtility.SetDirty(terrain);
         EditorUtility.SetDirty(this);
 #endif
-        message = GetComponent<SkiRunGizmos>().ForestArea > 0
-            ? $"Planted {Count(count)} trees."
-            : $"{name} has no forest areas, so it has no trees from Strata.";
-        return true;
     }
 
     /// Trees in the forest areas; prototypeIndex is the place in the list of kinds.

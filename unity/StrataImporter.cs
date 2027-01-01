@@ -9,8 +9,8 @@ using UnityEngine;
 using UnityEngine.TerrainUtils;
 
 /// Imports the terrains that Strata's "Save several terrains" puts in a project: creates or updates
-/// them, places them side by side, and adds their textures and ski data.
-/// Needs SkiRunGizmos.cs and StrataTextures.cs.
+/// them, places them side by side, and adds their textures, ski data and trees.
+/// Needs SkiRunGizmos.cs, StrataTextures.cs and StrataTrees.cs.
 public class StrataImporter : EditorWindow
 {
     [Serializable] class TerrainList { public string format; public int version, resolution; public float mapSize, worldHeight; public Listed[] terrains; }
@@ -25,6 +25,11 @@ public class StrataImporter : EditorWindow
     static readonly string[] Surfaces = { "shore", "piste", "rock", "snow", "scree", "grass" };
 
     readonly TerrainLayer[] layers = new TerrainLayer[Surfaces.Length];
+    [SerializeField] StrataTreeSettings trees = new StrataTreeSettings();
+    [SerializeField] bool plantOnImport = true;
+    [SerializeField] bool treesRead; // from the scene, or chosen here
+    // Forest areas by path, read again only when a file changes.
+    readonly Dictionary<string, (DateTime written, float area)> forestAreas = new Dictionary<string, (DateTime, float)>();
     string[] lists = new string[0];
     int chosen;
     TerrainList list;
@@ -44,6 +49,7 @@ public class StrataImporter : EditorWindow
     {
         AssetDatabase.Refresh();
         message = null;
+        treesRead = trees.kinds.Count > 0;
         FindSets();
     }
 
@@ -70,8 +76,15 @@ public class StrataImporter : EditorWindow
             messageType = MessageType.Error;
         }
         if (list == null) return;
-        // Layers chosen earlier, from the terrains that are there already.
-        foreach (var textures in FindInScene(Path.GetDirectoryName(lists[chosen]), list).Values
+        // Layers and trees chosen earlier, from the terrains that are there already.
+        var terrains = FindInScene(Path.GetDirectoryName(lists[chosen]), list).Values;
+        var planted = terrains.Select(terrain => terrain.GetComponent<StrataTrees>()).FirstOrDefault(component => component != null && component.Settings.kinds.Count > 0);
+        if (!treesRead && planted != null)
+        {
+            trees = planted.Settings;
+            treesRead = true;
+        }
+        foreach (var textures in terrains
             .Select(terrain => terrain.GetComponent<StrataTextures>()).Where(component => component != null))
         {
             var fields = new SerializedObject(textures);
@@ -108,11 +121,88 @@ public class StrataImporter : EditorWindow
                 for (int i = 0; i < Surfaces.Length; i++)
                     layers[i] = (TerrainLayer)EditorGUILayout.ObjectField(ObjectNames.NicifyVariableName(Surfaces[i]), layers[i], typeof(TerrainLayer), false);
             }
+            if (trees.kinds.Count > 0 || list.terrains.Any(terrain => terrain.skiData != "")) DrawTrees();
             EditorGUILayout.Space();
             if (GUILayout.Button("Import")) ImportChosen();
         }
         if (!string.IsNullOrEmpty(message)) EditorGUILayout.HelpBox(message, messageType);
         EditorGUILayout.EndScrollView();
+    }
+
+    void DrawTrees()
+    {
+        EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Trees", EditorStyles.boldLabel);
+        var window = new SerializedObject(this);
+        StrataTrees.DrawSettings(window.FindProperty(nameof(trees)), trees);
+        if (window.ApplyModifiedProperties()) treesRead = true;
+        using (new EditorGUI.DisabledScope(trees.kinds.Count == 0))
+        {
+            string folder = Path.GetDirectoryName(lists[chosen]);
+            float area = list.terrains.Sum(listed => Mathf.Max(0, FindForestArea(folder, listed)));
+            EditorGUILayout.LabelField(area > 0 ? $"About {StrataTrees.Count(StrataTrees.Estimate(area, trees))} trees on all terrains" : "These terrains were saved without forest areas.");
+            bool plant = EditorGUILayout.Toggle("Plant when importing", plantOnImport && trees.kinds.Count > 0);
+            if (trees.kinds.Count > 0) plantOnImport = plant;
+            if (GUILayout.Button("Plant trees now")) PlantChosen();
+        }
+    }
+
+    float FindForestArea(string folder, Listed listed)
+    {
+        if (listed.skiData == "") return 0;
+        string path = $"{folder}/{listed.skiData}";
+        var written = File.GetLastWriteTimeUtc(path); // also works without the file
+        if (forestAreas.TryGetValue(path, out var known) && known.written == written) return known.area;
+        float area = File.Exists(path) ? SkiRunGizmos.FindForestArea(File.ReadAllText(path)) : 0;
+        forestAreas[path] = (written, area);
+        return area;
+    }
+
+    void PlantChosen()
+    {
+        ReadChosen();
+        if (list == null) return;
+        string folder = Path.GetDirectoryName(lists[chosen]);
+        var terrains = FindInScene(folder, list);
+        var questions = new List<string>();
+        if (terrains.Values.Any(Loses)) questions.Add(ReplaceQuestion);
+        var size = new Vector3(list.mapSize, list.worldHeight, list.mapSize);
+        if (terrains.Any(pair => GroundDiffers($"{folder}/{pair.Key}", pair.Value.terrainData, list.resolution, size)))
+            questions.Add("The ground of some terrains is not the same as in the saved files. If you saved them again in Strata, import them first.");
+        if (questions.Count > 0 && !EditorUtility.DisplayDialog("Plant trees", string.Join("\n\n", questions), "Plant trees", "Cancel")) return;
+        bool done = PlantTrees(lists[chosen], trees, out message);
+        messageType = done ? MessageType.Info : MessageType.Error;
+        GUIUtility.ExitGUI();
+    }
+
+    const string ReplaceQuestion = "This replaces all trees of these kinds on these terrains, also those placed by hand, in every scene that uses them. It cannot be undone.";
+
+    bool Loses(Terrain terrain)
+    {
+        var component = terrain.GetComponent<StrataTrees>();
+        return component != null ? component.HasPlantedKinds(trees) : StrataTrees.HasTrees(terrain.terrainData, trees.kinds.Select(kind => kind.prefab));
+    }
+
+    /// Whether the ground is not that of a .raw file, from some of its rows.
+    static bool GroundDiffers(string rawPath, TerrainData data, int resolution, Vector3 size)
+    {
+        if (data.heightmapResolution != resolution || data.size != size) return true;
+        var file = new FileInfo(rawPath);
+        if (!file.Exists || file.Length != 2L * resolution * resolution) return true;
+        const int rows = 17;
+        var bytes = new byte[2 * resolution];
+        using (var stream = file.OpenRead())
+            for (int i = 0; i < rows; i++)
+            {
+                int row = (int)((long)i * (resolution - 1) / (rows - 1));
+                stream.Position = 2L * resolution * row;
+                for (int read = 0; read < bytes.Length;) read += stream.Read(bytes, read, bytes.Length - read);
+                float[,] heights = data.GetHeights(0, row, resolution, 1);
+                for (int column = 0; column < resolution; column++)
+                    // Unity stores heights half as finely as the file.
+                    if (Mathf.Abs(heights[0, column] * 65535 - (bytes[2 * column] + 256 * bytes[2 * column + 1])) > 2.5f) return true;
+            }
+        return false;
     }
 
     void ImportChosen()
@@ -135,15 +225,27 @@ public class StrataImporter : EditorWindow
             }
             else if (!EditorUtility.DisplayDialog("Import terrains", question, "Import", "Cancel")) return;
         }
-        bool done = Import(lists[chosen], layers, replaceTextures, out message);
+        bool plants = plantOnImport && trees.kinds.Count > 0;
+        if (plants)
+        {
+            var inScene = FindInScene(folder, list);
+            bool loses = updated.Any(listed => inScene.TryGetValue(listed.raw, out var terrain) ? Loses(terrain)
+                : StrataTrees.HasTrees(AssetDatabase.LoadAssetAtPath<TerrainData>(AssetPath(folder.Replace('\\', '/'), listed)), trees.kinds.Select(kind => kind.prefab)));
+            if (loses && !EditorUtility.DisplayDialog("Plant trees", ReplaceQuestion, "Replace trees", "Cancel")) return;
+        }
+        bool done = Import(lists[chosen], layers, replaceTextures, plants ? trees : null, out message);
         messageType = done ? MessageType.Info : MessageType.Error;
         GUIUtility.ExitGUI();
     }
 
     /// Import a set without asking anything. Layers are in the order shore, piste, rock, snow, scree,
     /// grass. With replaceTextures off, terrains imported before keep theirs, in every scene.
-    /// Returns false, having changed nothing, if a file or layer is missing.
-    public static bool Import(string listPath, TerrainLayer[] layers, bool replaceTextures, out string message)
+    /// Returns false, having changed nothing, if a file or layer is missing. Trees stay as they are.
+    public static bool Import(string listPath, TerrainLayer[] layers, bool replaceTextures, out string message) =>
+        Import(listPath, layers, replaceTextures, null, out message);
+
+    /// The same, and plant trees. They replace all trees of the same kinds.
+    public static bool Import(string listPath, TerrainLayer[] layers, bool replaceTextures, StrataTreeSettings trees, out string message)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode)
         {
@@ -156,12 +258,13 @@ public class StrataImporter : EditorWindow
         if (list == null) return false;
         var existing = FindInScene(folder, list);
         bool Paints(Listed listed) => listed.textures != "" && (replaceTextures || !HasData(folder, listed));
-        message = FindProblem(folder, list, layers, Paints);
+        message = FindProblem(folder, list, layers, Paints) ?? FindTreeProblem(folder, list.terrains, trees);
         if (message != null) return false;
 
         Transform parent = existing.Values.Select(terrain => terrain.transform.parent).FirstOrDefault(found => found != null);
         if (parent == null) parent = new GameObject(ParentName).transform;
         var unpainted = new List<string>();
+        var planting = new Planting();
         int count = 0;
         try
         {
@@ -169,7 +272,8 @@ public class StrataImporter : EditorWindow
             {
                 if (EditorUtility.DisplayCancelableProgressBar("Import terrains", $"Terrain {count + 1} of {list.terrains.Length}", (float)count / list.terrains.Length)) break;
                 existing.TryGetValue(listed.raw, out var terrain);
-                if (!ImportOne(folder, list, listed, terrain, parent, layers, Paints(listed))) unpainted.Add(listed.raw);
+                if (!ImportOne(folder, list, listed, ref terrain, parent, layers, Paints(listed))) unpainted.Add(listed.raw);
+                if (trees != null) planting.Plant(terrain, trees);
                 // Now, not with the others at the end: where a deleted terrain is made again, making
                 // the next one reads this one back from its still empty file.
                 AssetDatabase.SaveAssetIfDirty(AssetDatabase.LoadAssetAtPath<TerrainData>(AssetPath(folder, listed)));
@@ -186,6 +290,7 @@ public class StrataImporter : EditorWindow
 
         message = count == list.terrains.Length ? $"Imported {count} terrains." : $"Stopped after {count} of {list.terrains.Length} terrains. Import again to finish.";
         if (unpainted.Count > 0) message += $" The textures of these could not be painted, see the Console: {string.Join(", ", unpainted)}.";
+        if (trees != null) message += planting.Message;
         var names = new HashSet<string>(list.terrains.Select(listed => AssetPath(folder, listed)));
         var unlisted = parent.GetComponentsInChildren<Terrain>(true).Where(terrain =>
         {
@@ -195,6 +300,86 @@ public class StrataImporter : EditorWindow
         if (unlisted.Length > 0) message += $" No longer in the set, and left as they are: {string.Join(", ", unlisted)}.";
         Debug.Log(message);
         return true;
+    }
+
+    /// Plant trees on the terrains of a set in the open scene, without asking anything. They replace
+    /// all trees of the same kinds. Returns false, having changed nothing, if something is missing.
+    public static bool PlantTrees(string listPath, StrataTreeSettings trees, out string message)
+    {
+        if (EditorApplication.isPlayingOrWillChangePlaymode)
+        {
+            message = "Leave Play mode first.";
+            return false;
+        }
+        AssetDatabase.Refresh();
+        string folder = Path.GetDirectoryName(listPath).Replace('\\', '/');
+        var list = Read(listPath, out message);
+        if (list == null) return false;
+        var existing = FindInScene(folder, list);
+        var there = list.terrains.Where(listed => existing.ContainsKey(listed.raw)).ToArray();
+        message = there.Length == 0 ? "Import the terrains first." : FindTreeProblem(folder, there, trees);
+        if (message != null) return false;
+
+        var planting = new Planting();
+        int count = 0;
+        try
+        {
+            foreach (var listed in there)
+            {
+                if (EditorUtility.DisplayCancelableProgressBar("Plant trees", $"Terrain {count + 1} of {there.Length}", (float)count / there.Length)) break;
+                var terrain = existing[listed.raw];
+                SetFile<SkiRunGizmos>(terrain, "skiData", folder, listed.skiData);
+                planting.Plant(terrain, trees);
+                EditorSceneManager.MarkSceneDirty(terrain.gameObject.scene);
+                count++;
+            }
+        }
+        finally
+        {
+            EditorUtility.ClearProgressBar();
+            AssetDatabase.SaveAssets();
+        }
+        message = planting.Message.Trim();
+        if (count < there.Length) message = $"Stopped after {count} of {there.Length} terrains. {message}";
+        var missing = list.terrains.Except(there).Select(listed => Path.GetFileNameWithoutExtension(listed.raw)).ToArray();
+        if (missing.Length > 0) message += $" Not in this scene: {string.Join(", ", missing)}.";
+        Debug.Log(message);
+        return true;
+    }
+
+    class Planting
+    {
+        readonly List<string> bare = new List<string>();
+        int count;
+
+        public void Plant(Terrain terrain, StrataTreeSettings trees)
+        {
+            var component = terrain.GetComponent<StrataTrees>();
+            if (component == null) component = terrain.gameObject.AddComponent<StrataTrees>();
+            component.Settings = trees;
+            component.Replace();
+            count += component.Planted;
+            if (terrain.GetComponent<SkiRunGizmos>().ForestArea <= 0) bare.Add(terrain.name);
+        }
+
+        public string Message => $" Planted {StrataTrees.Count(count)} trees." +
+            (bare.Count == 0 ? "" : $" No forest areas, so no trees from Strata: {string.Join(", ", bare)}.");
+    }
+
+    static string FindTreeProblem(string folder, Listed[] terrains, StrataTreeSettings trees)
+    {
+        if (trees == null) return null;
+        string problem = trees.FindProblem();
+        foreach (var listed in terrains.Where(listed => listed.skiData != ""))
+        {
+            if (problem != null) return problem;
+            string path = $"{folder}/{listed.skiData}";
+            if (!File.Exists(path)) return $"{listed.skiData} is missing. Save the terrains from Strata again.";
+            float area = SkiRunGizmos.FindForestArea(File.ReadAllText(path));
+            if (area < 0) return $"{listed.skiData} is damaged or from another version. Save the terrains from Strata again.";
+            problem = StrataTrees.FindTooMany(Path.GetFileNameWithoutExtension(listed.raw), StrataTrees.Estimate(area, trees));
+        }
+        return problem;
     }
 
     static TerrainList Read(string path, out string problem)
@@ -266,7 +451,7 @@ public class StrataImporter : EditorWindow
     }
 
     /// Returns false only if the textures could not be painted.
-    static bool ImportOne(string folder, TerrainList list, Listed listed, Terrain terrain, Transform parent, TerrainLayer[] layers, bool paint)
+    static bool ImportOne(string folder, TerrainList list, Listed listed, ref Terrain terrain, Transform parent, TerrainLayer[] layers, bool paint)
     {
         string assetPath = AssetPath(folder, listed);
         var data = AssetDatabase.LoadAssetAtPath<TerrainData>(assetPath);
