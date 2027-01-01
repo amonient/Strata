@@ -92,9 +92,16 @@ describe('neighbours with rain', () => {
   })
 
   it('do not depend on whether the centre was made before', () => {
-    for (const edit of [{}, { erosionIterations: 5 }]) {
-      const params = paramsFor('sharp-alpine', 129, edit, NORTH_EAST)
-      const { centre } = generateTerrain(paramsFor('sharp-alpine', 129, edit))
+    const cases: [string, Partial<ShapingParams>][] = [
+      ['sharp-alpine', {}],
+      ['sharp-alpine', { erosionIterations: 5 }],
+      // The centre's coast must not use up random numbers that the neighbour's coast needs.
+      ['central-island-peak', {}],
+      ['central-island-peak', { rainEnabled: false }],
+    ]
+    for (const [id, edit] of cases) {
+      const params = paramsFor(id, 129, edit, NORTH_EAST)
+      const { centre } = generateTerrain(paramsFor(id, 129, edit))
       const reused = generateTerrain(params, { centre: structuredClone(centre) })
       assert.deepEqual(reused.heightmap.data, generateHeightmap(params).data)
     }
@@ -102,6 +109,47 @@ describe('neighbours with rain', () => {
 })
 
 describe('rain on a terrain', () => {
+  for (const [id, strength] of [['stepped-highland', 0.5], ['broad-rolling', 0.25]] as const) {
+    it(`leaves no spikes or pits of one sample where blocks or terrains meet: ${id}`, () => {
+      const resolution = 513
+      const height = 600
+      const width = 2 * resolution - 1
+      /** The centre and its eastern neighbour side by side. */
+      const pair = (rainEnabled: boolean) => {
+        const first = generateTerrain(paramsFor(id, resolution, { rainEnabled, rainStrength: strength }))
+        const east = generateTerrain(
+          paramsFor(id, resolution, { rainEnabled, rainStrength: strength }, EAST),
+          { centre: first.centre },
+        )
+        const both = new Float32Array(width * resolution)
+        for (let row = 0; row < resolution; row++) {
+          const from = row * resolution
+          both.set(first.heightmap.data.subarray(from, from + resolution), row * width)
+          both.set(east.heightmap.data.subarray(from, from + resolution), row * width + resolution - 1)
+        }
+        return both
+      }
+      const [dry, wet] = [pair(false), pair(true)]
+      const around = [-width - 1, -width, -width + 1, -1, 1, width - 1, width, width + 1]
+      /** Metres that a sample lies above all its neighbours, or below all of them. */
+      const beyond = (data: Float32Array, i: number) => {
+        const others = around.map((offset) => data[i + offset])
+        return [data[i] - Math.max(...others), Math.min(...others) - data[i]].map((m) => m * height)
+      }
+      let worst = 0
+      for (let row = 1; row < resolution - 1; row++) {
+        for (let column = 1; column < width - 1; column++) {
+          const i = row * width + column
+          const before = beyond(dry, i)
+          beyond(wet, i).forEach((metres, side) => {
+            worst = Math.max(worst, metres - Math.max(0, before[side]))
+          })
+        }
+      }
+      assert.ok(worst <= 1, `${worst} m beyond all neighbours`)
+    })
+  }
+
   it('depends on the real height of the mountains', () => {
     assert.notDeepEqual(
       heightsOf('sharp-alpine', 129, { worldHeight: 600 }),

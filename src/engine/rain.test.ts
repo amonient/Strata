@@ -81,9 +81,7 @@ describe('blocks of rain', () => {
       const changes = listRainBlocks([area]).map((block) =>
         makeRainChange(cropWindow(ground, around, windowOfBlock(block)), block, SETTINGS),
       )
-      const data = cropWindow(ground, around, area)
-      addRain(data, area, changes)
-      return data
+      return addRain(area, changes, (window) => cropWindow(ground, around, window))
     }
     // Where two rows of blocks overlap, and the eastern area needs a block more.
     const west = rained({ column: 964, row: 500, width: 61, height: 100 })
@@ -128,7 +126,9 @@ describe('rain', () => {
 
   /** How far a sample lies from the mean of its neighbours, and beyond all of them, at worst. */
   const measureRoughness = (change: Float32Array) => {
-    const height = (i: number) => cone(columnOf(i), rowOf(i)) + change[i] * HEIGHT
+    const block = { ...AREA, column: 0, row: 0, width: BLOCK_SAMPLES, height: BLOCK_SAMPLES }
+    const rained = addRain(block, [{ ...ORIGIN, change }], (window) => makeGround(window, cone))
+    const height = (i: number) => rained[i] * HEIGHT
     let fromMean = 0
     let beyondAll = 0
     for (let row = 1; row < BLOCK_SAMPLES - 1; row++) {
@@ -167,6 +167,11 @@ describe('rain', () => {
   it('cuts deeper with more strength', () => {
     const [weak, light, medium] = [0.05, 0.25, 0.5].map((strength) => size(rainOnCone({ strength })))
     assert.ok(weak > 0 && weak < light && light < medium, `${weak}, ${light}, ${medium}`)
+  })
+
+  it('grows steadily with strength', () => {
+    const [low, next, full] = [0.65, 0.66, 1].map((strength) => size(rainOnCone({ strength })))
+    assert.ok(next - low < (full - low) / 5, `${low} at 65%, ${next} at 66%, ${full} at 100%`)
   })
 
   it('spreads unevenly', () => {

@@ -969,17 +969,19 @@ function makeTerrain(
     area: SampleWindow,
     range: HeightRange,
   ): Float32Array => {
-    const data = cropWindow(raw, sampled, area)
-    shapeHeights(data, params, field.reliefScale, { ...range, grid }, area)
-    if (!params.rainEnabled) return data
+    const shape = (window: SampleWindow) => {
+      const data = cropWindow(raw, sampled, window)
+      shapeHeights(data, params, field.reliefScale, { ...range, grid }, window)
+      return data
+    }
+    if (!params.rainEnabled) return shape(area)
     const rainOn = createRainMaker(params, range, mapSize, field, grid)
     const changes = listRainBlocks([area]).map(
       (block) =>
         options.rain?.find(({ x, y }) => x === block.x && y === block.y) ??
         rainOn(cropWindow(raw, sampled, windowOfBlock(block)), block),
     )
-    addRain(data, area, changes)
-    return data
+    return addRain(area, changes, shape)
   }
   let data: Float32Array
   let centre: CentreRecord
